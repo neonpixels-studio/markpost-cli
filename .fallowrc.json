@@ -1,5 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "extends": "npm:@neon-pixels/fallow-config",
   "ignorePatterns": ["**/*.generated.ts", "src/types/vendor/**"],
   "ignoreExports": [
     { "file": "**/*.generated.ts", "exports": ["*"] },
