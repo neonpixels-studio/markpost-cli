@@ -183,6 +183,10 @@ cd markpost-cli
 npm install
 ```
 
+### Shared tooling config
+
+Prettier, TypeScript, ESLint, Vitest, and fallow configuration comes from the shared `@neon-pixels/prettier-config`, `@neon-pixels/tsconfig` (`node`), `@neon-pixels/eslint-config` (`node`), `@neon-pixels/vitest-preset` (`node`), and `@neon-pixels/fallow-config` packages. The local config files keep only what is specific to this repo (the `apiFetch` and `checkConfig` lint rules, the `#src` alias, ignore lists, and the build layout).
+
 ### Environment Variables
 
 Create a `.envrc` in the repo root (it's gitignored) that exports the variables below. If you use [direnv](https://direnv.net/), run `direnv allow` to load them automatically.
