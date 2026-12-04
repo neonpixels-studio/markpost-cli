@@ -1,48 +1,90 @@
-// The dependency-audit job must go through the allowlist-aware script, and
-// every allowlisted advisory must stay pinned to one install path.
-import { execFileSync } from "node:child_process";
+// The security workflow must call the shared reusable workflows at one pinned
+// commit, with the same @neon-pixels/scripts version that is installed, and
+// the audit allowlist must hold only reviewed, expiring entries.
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const WORKFLOW_URL = new URL(
-  "../../.github/workflows/security.yml",
-  import.meta.url,
-);
-const ENTRY_PATTERN = /^\s+"(GHSA-[\w-]+@node_modules\/[^"]+)"/gm;
-const REPO_ROOT_URL = new URL("../../", import.meta.url);
-const SCRIPT_PATH = ".github/scripts/audit.sh";
-const SCRIPT_URL = new URL(SCRIPT_PATH, REPO_ROOT_URL);
-const GIT_EXECUTABLE_MODE = "100755";
+const readRepoFile = (path: string): string =>
+  readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 
-describe("dependency-audit gate", () => {
-  it("runs the allowlist-aware script in the workflow", () => {
-    const workflow = readFileSync(WORKFLOW_URL, "utf8");
+const workflow = readRepoFile(".github/workflows/security.yml");
+const REUSABLE_PATTERN =
+  /uses:\s*neonpixels-studio\/packages\/\.github\/workflows\/[\w-]+\.yml@([0-9a-f]{40}) # \d/g;
+const SCRIPTS_VERSION_PATTERN = /scripts-version:\s*(\S+)/g;
+const EXPIRY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-    expect(workflow).toContain("run: .github/scripts/audit.sh");
-    expect(workflow).not.toMatch(/run:\s*npm audit --audit-level=high/);
-  });
+interface AllowlistEntry {
+  id: string;
+  package?: string;
+  reason: string;
+  expires: string;
+}
 
-  it("keeps the script executable", () => {
-    // The git index mode is platform independent; Windows checkouts have no fs exec bit.
-    const indexEntry = execFileSync(
-      "git",
-      ["ls-files", "-s", "--error-unmatch", SCRIPT_PATH],
-      {
-        cwd: fileURLToPath(REPO_ROOT_URL),
-        encoding: "utf8",
-      },
+function jobBody(name: string): string {
+  const jobs = workflow.split(/^jobs:\n/m)[1] ?? "";
+  const match = new RegExp(`^ {2}${name}:\\n((?: {4}.*\\n?|\\n)*)`, "m").exec(
+    jobs,
+  );
+
+  return match?.[1] ?? "";
+}
+
+describe("security workflow", () => {
+  it("calls the reusable gitleaks workflow", () => {
+    expect(jobBody("gitleaks")).toMatch(
+      /uses:\s*neonpixels-studio\/packages\/\.github\/workflows\/gitleaks\.yml@/,
     );
-
-    expect(indexEntry.split(" ")[0]).toBe(GIT_EXECUTABLE_MODE);
   });
 
-  it("only allowlists picomatch GHSA-fc5q at its single install path", () => {
-    const script = readFileSync(SCRIPT_URL, "utf8");
-    const entries = [...script.matchAll(ENTRY_PATTERN)].map(
+  it("calls the reusable dependency audit over all dependencies with npm", () => {
+    const body = jobBody("dependency-audit");
+
+    expect(body).toMatch(/workflows\/dependency-audit\.yml@/);
+    expect(body).toMatch(/package-manager:\s*npm\b/);
+    expect(body).toMatch(/include-dev:\s*true\b/);
+  });
+
+  it("pins every reusable workflow to the same commit", () => {
+    const shas = [...workflow.matchAll(REUSABLE_PATTERN)].map(
       (match) => match[1],
     );
 
-    expect(entries).toEqual(["GHSA-fc5q-39xc-vjpf@node_modules/picomatch"]);
+    expect(shas).toHaveLength(2);
+    expect(new Set(shas).size).toBe(1);
+  });
+
+  it("uses the installed @neon-pixels/scripts version in every scripts-version input", () => {
+    const installed = JSON.parse(
+      readRepoFile("node_modules/@neon-pixels/scripts/package.json"),
+    ).version;
+    const declared = JSON.parse(readRepoFile("package.json")).devDependencies[
+      "@neon-pixels/scripts"
+    ];
+    const inputs = [...workflow.matchAll(SCRIPTS_VERSION_PATTERN)].map(
+      (match) => match[1],
+    );
+
+    expect(declared).toBe(installed);
+    expect(inputs.length).toBeGreaterThan(0);
+    expect(inputs.every((input) => input === installed)).toBe(true);
+  });
+});
+
+describe("audit-allowlist.json", () => {
+  const entries: AllowlistEntry[] = JSON.parse(
+    readRepoFile("audit-allowlist.json"),
+  );
+
+  it("names a package, reason, and expiry date on every entry", () => {
+    for (const entry of entries) {
+      expect(entry.package).toBeTruthy();
+      expect(entry.reason).toBeTruthy();
+      expect(entry.expires).toMatch(EXPIRY_PATTERN);
+    }
+  });
+
+  it("holds exactly the reviewed entries", () => {
+    // GHSA-fc5q (picomatch) was reported stale by np-audit-gate and removed.
+    expect(entries.map((entry) => entry.id)).toEqual([]);
   });
 });

@@ -20,6 +20,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npx np-check-action-pinning
       - run: npm run lint:ci
       - run: npm run typecheck
       - run: npm run test:ci
