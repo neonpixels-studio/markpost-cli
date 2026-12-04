@@ -459,13 +459,37 @@ and test-fixture files are allowlisted.
   is not installed the hook prints a notice and continues — CI still enforces the
   scan, so nothing slips through.
 - **In CI**, the `gitleaks` job in
-  [`.github/workflows/security.yml`](.github/workflows/security.yml) downloads
-  the pinned gitleaks release and scans the pull-request commit range on PRs and
-  the full history on push to `main`. Any finding fails the build.
+  [`.github/workflows/security.yml`](.github/workflows/security.yml) calls the
+  reusable `gitleaks.yml` workflow from `neonpixels-studio/packages`. It installs
+  a pinned gitleaks release with a checksum check and scans the pull-request
+  commit range on PRs and the full history on push to `main`. Any finding fails
+  the build.
 
 ### Dependency scanning
 
-The `dependency-audit` job in the same workflow runs `npm audit`. Moderate and
-low advisories are printed as a summary; the build fails only on **high** or
-**critical** severity. [`.github/dependabot.yml`](.github/dependabot.yml) opens
+The `dependency-audit` job in the same workflow calls the reusable
+`dependency-audit.yml` workflow with `package-manager: npm` and
+`include-dev: true`, so every dependency is audited (build and test tooling runs
+in CI and on developer machines). It runs `np-audit-gate` from
+`@neon-pixels/scripts`. Moderate and low advisories are counted in the step
+summary; the build fails only on **high** or **critical** severity that is not
+on the allowlist. [`.github/dependabot.yml`](.github/dependabot.yml) opens
 weekly dependency-update PRs, grouping minor and patch bumps into a single PR.
+
+[`audit-allowlist.json`](audit-allowlist.json) is a JSON array of accepted
+advisories. Each entry has an `id` (the GHSA id), a `package`, a `reason`, and an
+`expires` date (`YYYY-MM-DD`). On that date the entry fails the gate until
+someone re-reviews it. Only advisories with no upstream fix belong there, and
+the gate reports an entry that no longer matches anything as stale so it can be
+removed. An entry covers its advisory in that package wherever it is installed,
+so re-review it if the package ever becomes reachable from runtime dependencies
+(`npm ls <package> --omit=dev` must stay empty).
+
+### Pinning
+
+The reusable workflows are referenced by one full commit SHA of
+`neonpixels-studio/packages`, and every `scripts-version` input must equal the
+installed `@neon-pixels/scripts` version (`tests/workflows/dependency-audit.test.ts`
+fails when they drift, since Dependabot bumps only the dev dependency). The `ci`
+job runs `npx np-check-action-pinning`, which requires every action reference in
+`.github/workflows/` to be pinned to a full commit SHA with a version comment.
