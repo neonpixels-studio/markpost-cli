@@ -75,6 +75,16 @@ describe("security workflow", () => {
   });
 });
 
+describe("ci workflow", () => {
+  it("runs np-check-action-pinning after installing dependencies", () => {
+    const ci = readRepoFile(".github/workflows/ci.yml");
+
+    expect(ci).toMatch(
+      /- run: npm ci\n\s+- run: npx np-check-action-pinning\n/,
+    );
+  });
+});
+
 describe("audit-allowlist.json", () => {
   const entries: AllowlistEntry[] = JSON.parse(
     readRepoFile("audit-allowlist.json"),

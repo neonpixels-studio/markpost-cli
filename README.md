@@ -481,7 +481,9 @@ advisories. Each entry has an `id` (the GHSA id), a `package`, a `reason`, and a
 `expires` date (`YYYY-MM-DD`). On that date the entry fails the gate until
 someone re-reviews it. Only advisories with no upstream fix belong there, and
 the gate reports an entry that no longer matches anything as stale so it can be
-removed. An entry covers its advisory in that package wherever it is installed.
+removed. An entry covers its advisory in that package wherever it is installed,
+so re-review it if the package ever becomes reachable from runtime dependencies
+(`npm ls <package> --omit=dev` must stay empty).
 
 ### Pinning
 
