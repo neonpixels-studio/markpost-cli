@@ -5,17 +5,22 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const readRepoFile = (path: string): string =>
-  readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
+  readFileSync(new URL(`../../${path}`, import.meta.url), "utf8").replace(
+    /\r\n/g,
+    "\n",
+  );
 
 const workflow = readRepoFile(".github/workflows/security.yml");
 const REUSABLE_PATTERN =
   /uses:\s*neonpixels-studio\/packages\/\.github\/workflows\/[\w-]+\.yml@([0-9a-f]{40}) # \d/g;
 const SCRIPTS_VERSION_PATTERN = /scripts-version:\s*(\S+)/g;
+const REUSABLE_WORKFLOW_JOB_COUNT = 2;
+const ADVISORY_ID_PATTERN = /^GHSA(-[0-9a-z]{4}){3}$/;
 const EXPIRY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 interface AllowlistEntry {
   id: string;
-  package?: string;
+  package: string;
   reason: string;
   expires: string;
 }
@@ -49,7 +54,7 @@ describe("security workflow", () => {
       (match) => match[1],
     );
 
-    expect(shas).toHaveLength(2);
+    expect(shas).toHaveLength(REUSABLE_WORKFLOW_JOB_COUNT);
     expect(new Set(shas).size).toBe(1);
   });
 
@@ -66,7 +71,7 @@ describe("security workflow", () => {
 
     expect(declared).toBe(installed);
     expect(inputs.length).toBeGreaterThan(0);
-    expect(inputs.every((input) => input === installed)).toBe(true);
+    expect(inputs).toEqual(inputs.map(() => installed));
   });
 });
 
@@ -77,6 +82,7 @@ describe("audit-allowlist.json", () => {
 
   it("names a package, reason, and expiry date on every entry", () => {
     for (const entry of entries) {
+      expect(entry.id).toMatch(ADVISORY_ID_PATTERN);
       expect(entry.package).toBeTruthy();
       expect(entry.reason).toBeTruthy();
       expect(entry.expires).toMatch(EXPIRY_PATTERN);
