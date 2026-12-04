@@ -13,7 +13,7 @@ const readRepoFile = (path: string): string =>
 const workflow = readRepoFile(".github/workflows/security.yml");
 const REUSABLE_PATTERN =
   /uses:\s*neonpixels-studio\/packages\/\.github\/workflows\/[\w-]+\.yml@([0-9a-f]{40}) # \d/g;
-const SCRIPTS_VERSION_PATTERN = /scripts-version:\s*(\S+)/g;
+const SCRIPTS_VERSION_PATTERN = /^\s*scripts-version:\s*["']?([^"'\s#]+)/gm;
 const REUSABLE_WORKFLOW_JOB_COUNT = 2;
 const ADVISORY_ID_PATTERN = /^GHSA(-[0-9a-z]{4}){3}$/;
 const EXPIRY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -80,12 +80,19 @@ describe("audit-allowlist.json", () => {
     readRepoFile("audit-allowlist.json"),
   );
 
+  it("is a JSON array", () => {
+    expect(Array.isArray(entries)).toBe(true);
+  });
+
   it("names a package, reason, and expiry date on every entry", () => {
     for (const entry of entries) {
       expect(entry.id).toMatch(ADVISORY_ID_PATTERN);
       expect(entry.package).toBeTruthy();
       expect(entry.reason).toBeTruthy();
       expect(entry.expires).toMatch(EXPIRY_PATTERN);
+      expect(
+        new Date(`${entry.expires}T00:00:00Z`).toISOString().slice(0, 10),
+      ).toBe(entry.expires);
     }
   });
 
