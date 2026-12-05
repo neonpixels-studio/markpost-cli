@@ -1,9 +1,10 @@
-set -e
+# np-sync:begin repo-specific
+# np-sync:end repo-specific
 
-# Secret scanning on staged changes only (deterministic-scanner layer).
-# Skipped with a notice if gitleaks is not installed locally; CI still enforces it.
-if command -v gitleaks >/dev/null 2>&1; then
-  gitleaks git --staged --redact --config .gitleaks.toml
-else
-  echo "gitleaks not found — skipping local secret scan (CI will still enforce it). Install: https://github.com/gitleaks/gitleaks#installing"
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "WARNING: gitleaks is not installed, so the pre-commit secret scan was SKIPPED." >&2
+  echo "Install it to enable the local scan (e.g. 'brew install gitleaks'); see https://github.com/gitleaks/gitleaks#installing" >&2
+  exit 0
 fi
+
+gitleaks git --staged --redact --config .gitleaks.toml

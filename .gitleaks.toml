@@ -1,5 +1,6 @@
-# Gitleaks configuration for @markpost/cli.
-# Extends the gitleaks default ruleset and adds project-specific rules.
+# Gitleaks configuration. Extends the default ruleset and adds rules for the
+# secret shapes the defaults miss. Anything between the np-sync markers is kept
+# when templates are synced; everything else is overwritten.
 # Docs: https://github.com/gitleaks/gitleaks#configuration
 
 [extend]
@@ -8,41 +9,49 @@ useDefault = true
 [[rules]]
 id = "clerk-secret-key"
 description = "Clerk secret key (sk_live_ / sk_test_)"
-# Only Clerk SECRET keys. Publishable keys (pk_live_/pk_test_) are public by
-# design and must NOT be flagged.
-regex = '''sk_(?:live|test)_[A-Za-z0-9]{20,}'''
+# Publishable keys (pk_live_/pk_test_) are public by design and intentionally excluded.
+regex = '''sk_(?:live|test)_[A-Za-z0-9_-]{16,}'''
 keywords = ["sk_live_", "sk_test_"]
 
 [[rules]]
-id = "postgres-connection-uri"
-description = "Postgres/Neon connection string with embedded credentials"
-# Matches postgres:// and postgresql:// URIs that include a user:password
-# component. The password group is required, so credential-free URIs are ignored.
+id = "postgres-connection-string-with-credentials"
+description = "Postgres connection string containing user:password credentials"
 regex = '''postgres(?:ql)?:\/\/[^\s:@\/]+:[^\s:@\/]+@[^\s\/]+'''
 keywords = ["postgres://", "postgresql://"]
 
-[allowlist]
-description = "Global allowlist for example and fixture files"
-# Accepted risk: secrets committed into example/fixture files are intentionally
-# not flagged, since these hold placeholder credentials by design. Keep real
-# secrets out of these paths.
-#
+# np-sync:begin extra-rules
+# np-sync:end extra-rules
+
+[[allowlists]]
+description = "Allow documented placeholders and test fixtures"
+# Example and sample env files hold documented placeholders, and fixture
+# directories hold synthetic secrets. Test source files are still scanned.
+paths = [
+  '''(^|/)\.env\.(example|sample)$''',
+  '''\.example$''',
+  '''(^|/)(fixtures?|__fixtures__|test-fixtures?)/''',
+]
+
+# Add whole `[[allowlists]]` entries for this repository here. Each entry can
+# carry its own `targetRules`, `paths`, `regexes`, `commits`, and `condition`.
+# np-sync:begin repo-allowlists
+[[allowlists]]
+description = "Allow test and spec files, but not vendored contract files"
 # Deliberately scoped to actual test/spec files under tests?/ rather than a
-# blanket `tests?/` prefix: the old blanket match also exempted
+# blanket `tests?/` prefix: a blanket match would also exempt the
 # verbatim-vendored contract files under tests/types/vendor/ and
 # tests/libs/vendor/ (see markpost-cli#181), which must stay in scope for
 # secret scanning since they're copied from another repo. RE2 (gitleaks'
 # regex engine) has no negative lookahead, so "everything except vendor/"
 # can't be expressed directly. Instead this explicitly enumerates the
-# project's actual test subdirectories (types, libs, scripts, commands) —
-# an allowlist of known-safe names, not a denylist of "vendor" — so a
-# vendor/ dir can never qualify: it's neither one of the enumerated names
-# (rejected regardless of depth) nor reachable by nesting deeper than the
-# single subdir level this pattern allows (rejected regardless of name).
+# project's actual test subdirectories (types, libs, scripts, commands), an
+# allowlist of known-safe names, not a denylist of "vendor", so a vendor/ dir
+# can never qualify: it's neither one of the enumerated names (rejected
+# regardless of depth) nor reachable by nesting deeper than the single subdir
+# level this pattern allows (rejected regardless of name).
 # Adding a new tests/<subdir>/, or nesting a subdir deeper than one level,
 # requires updating this pattern.
 paths = [
-  '''\.example$''',
   '''(^|/)(?:tests?|__tests__)/(?:(?:types|libs|scripts|commands)/)?[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$''',
-  '''(^|/)(?:fixtures?|__fixtures__)/''',
 ]
+# np-sync:end repo-allowlists

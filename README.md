@@ -449,14 +449,22 @@ pre-commit hook and GitHub Actions CI.
 [gitleaks](https://github.com/gitleaks/gitleaks) scans for committed secrets.
 The ruleset lives in [`.gitleaks.toml`](.gitleaks.toml): it extends the gitleaks
 default rules and adds custom rules for Clerk secret keys (`sk_live_` /
-`sk_test_`) and Postgres/Neon connection strings that embed credentials. Example
-and test-fixture files are allowlisted.
+`sk_test_`) and Postgres connection strings that embed credentials. Example
+files, fixture directories, and test/spec files are allowlisted; the vendored
+contract files under `tests/*/vendor/` stay scanned.
+
+`.gitleaks.toml`, `.github/dependabot.yml`, `.nvmrc`, the `.husky/` hooks, and
+`engines.node` in `package.json` are managed by `np-sync-templates` from
+`@neon-pixels/scripts`. Edit them only inside the `# np-sync:begin` /
+`# np-sync:end` sections (for example `repo-allowlists` in `.gitleaks.toml`);
+everything else is overwritten on the next sync, and CI runs
+`npx np-sync-templates --stack node --check` so drift fails the build.
 
 - **Locally**, the [`.husky/pre-commit`](.husky/pre-commit) hook runs
   `gitleaks git --staged` and blocks the commit on any finding. Install
   gitleaks to enable it (`brew install gitleaks`, or see the
   [install docs](https://github.com/gitleaks/gitleaks#installing)). If gitleaks
-  is not installed the hook prints a notice and continues — CI still enforces the
+  is not installed the hook prints a warning and continues — CI still enforces the
   scan, so nothing slips through.
 - **In CI**, the `gitleaks` job in
   [`.github/workflows/security.yml`](.github/workflows/security.yml) calls the
