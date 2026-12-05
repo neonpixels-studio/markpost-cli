@@ -11,12 +11,12 @@ permissions:
 
 jobs:
   gitleaks:
-    uses: neonpixels-studio/packages/.github/workflows/gitleaks.yml@0933f71775638fe8e95f4277a8510afd82213a33 # 2026-12-03 packages main
+    uses: neonpixels-studio/packages/.github/workflows/gitleaks.yml@815daec8c6f0706b32dd4f56506ab0f12ec510ed # 2026-12-03 packages main
     permissions:
       contents: read
 
   dependency-audit:
-    uses: neonpixels-studio/packages/.github/workflows/dependency-audit.yml@0933f71775638fe8e95f4277a8510afd82213a33 # 2026-12-03 packages main
+    uses: neonpixels-studio/packages/.github/workflows/dependency-audit.yml@815daec8c6f0706b32dd4f56506ab0f12ec510ed # 2026-12-03 packages main
     permissions:
       contents: read
     with:
