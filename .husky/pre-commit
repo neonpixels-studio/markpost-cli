@@ -4,7 +4,8 @@
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "WARNING: gitleaks is not installed, so the pre-commit secret scan was SKIPPED." >&2
   echo "Install it to enable the local scan (e.g. 'brew install gitleaks'); see https://github.com/gitleaks/gitleaks#installing" >&2
+  echo "Use gitleaks 8.25.0 or newer: older versions ignore the [[allowlists]] in .gitleaks.toml without an error." >&2
   exit 0
 fi
 
-gitleaks git --staged --redact --config .gitleaks.toml
+gitleaks git --staged --redact --verbose --config .gitleaks.toml
