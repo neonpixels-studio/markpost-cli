@@ -10,7 +10,8 @@ useDefault = true
 id = "clerk-secret-key"
 description = "Clerk secret key (sk_live_ / sk_test_)"
 # Publishable keys (pk_live_/pk_test_) are public by design and intentionally excluded.
-regex = '''sk_(?:live|test)_[A-Za-z0-9_-]{16,}'''
+# \b avoids matching inside identifiers such as task_test_...; a key glued to a word character or escape (\n, %3D) is not detected.
+regex = '''\bsk_(?:live|test)_[A-Za-z0-9_-]{16,}'''
 keywords = ["sk_live_", "sk_test_"]
 
 [[rules]]

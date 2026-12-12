@@ -5,7 +5,28 @@ if [ "$3" != "1" ]; then
   exit 0
 fi
 
-if git diff --name-only "$1" "$2" 2>/dev/null | grep -qE '^(package\.json|package-lock\.json)$'; then
-  echo "package.json or lockfile changed - running npm install..."
-  npm install
+if ! git diff --name-only "$1" "$2" 2>/dev/null | grep -qE '^(package\.json|package-lock\.json)$'; then
+  exit 0
+fi
+
+# git bisect reset checks the original branch out while BISECT_LOG still exists,
+# and that checkout is the one that must install.
+bisect_in_progress() {
+  [ -e "$(git rev-parse --git-path BISECT_LOG)" ] || return 1
+  original="$(cat "$(git rev-parse --git-path BISECT_START)" 2>/dev/null)"
+  [ "$2" != "$(git rev-parse --verify --quiet "$original^{commit}")" ]
+}
+
+# A rebase or bisect checks out commits one after another. An install there can
+# rewrite the lockfile and leave the tree dirty, which stops the next step.
+if [ -e "$(git rev-parse --git-path rebase-merge)" ] ||
+  [ -e "$(git rev-parse --git-path rebase-apply)" ] ||
+  bisect_in_progress "$@"; then
+  echo "skipping npm install: rebase or bisect in progress - run npm install if dependencies changed" >&2
+  exit 0
+fi
+
+echo "package.json or lockfile changed - running npm install..."
+if ! npm install; then
+  echo "warning: npm install failed - run npm install by hand" >&2
 fi
