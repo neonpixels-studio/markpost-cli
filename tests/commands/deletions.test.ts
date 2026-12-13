@@ -292,9 +292,29 @@ describe("records deletions", () => {
       expect.stringContaining("Removed: inbox/a.md"),
     );
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("disk full"),
+      expect.stringContaining("the ledger could not be saved (disk full)"),
     );
     expect(setLastDeletionSync).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("--json reports a ledger error and a failed file together on stderr, one document on stdout", async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+    vi.mocked(applyPrune).mockReturnValue({
+      items: MIXED_ITEMS,
+      failures: [MIXED_ITEMS[4]],
+      ledgerError: "disk full",
+    });
+
+    await run("--apply", "--json");
+
+    expect(console.log).toHaveBeenCalledTimes(1);
+
+    const error = JSON.parse(vi.mocked(console.error).mock.calls[0][0]);
+
+    expect(error.error).toBe("partial_read");
+    expect(error.message).toContain("1 file(s) could not be removed");
+    expect(error.message).toContain("disk full");
     expect(process.exitCode).toBe(1);
   });
 

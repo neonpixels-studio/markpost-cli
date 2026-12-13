@@ -9,6 +9,7 @@ import {
   fetchDeletionFeed,
   planPrune,
   PrunePlan,
+  PruneResult,
 } from "#src/libs/deletions.js";
 import {
   failWithMessage,
@@ -188,12 +189,42 @@ const advanceBaseline = (
   setLastDeletionSync(new Date(startedAt - BASELINE_OVERLAP_MS).toISOString());
 };
 
-const failureMessage = (count: number, explicitSince?: string): string => {
+const applyFailureMessage = (
+  result: PruneResult,
+  explicitSince?: string,
+): string => {
   const retry = explicitSince
     ? "re-run with the same --since to try them again"
     : "the next run tries them again";
+  const parts = [];
 
-  return `${count} file(s) could not be removed and stay tracked; the sync point was not moved, so ${retry}.`;
+  if (result.failures.length > 0) {
+    parts.push(`${result.failures.length} file(s) could not be removed`);
+  }
+
+  if (result.ledgerError) {
+    parts.push(`the ledger could not be saved (${result.ledgerError})`);
+  }
+
+  return `${parts.join(" and ")}; the sync point was not moved, so ${retry}.`;
+};
+
+const finishApply = (
+  result: PruneResult,
+  json: boolean,
+  explicitSince: string | undefined,
+  storedSince: string | undefined,
+  startedAt: number,
+): void => {
+  if (result.failures.length > 0 || result.ledgerError) {
+    warnPartialRead(
+      json,
+      sanitizeForTerminal(applyFailureMessage(result, explicitSince)),
+    );
+    return;
+  }
+
+  advanceBaseline(explicitSince, storedSince, startedAt);
 };
 
 const runDeletions = async (
@@ -206,7 +237,6 @@ const runDeletions = async (
   const feed = await fetchDeletionFeed(since);
   const vault = ensureOutputDirectory();
   const plan = planPrune(feed.tombstones, vault);
-
   const result = apply ? applyPrune(plan, vault) : undefined;
   const items = result?.items ?? plan.items;
 
@@ -216,29 +246,9 @@ const runDeletions = async (
     printReport(items, feed, since, apply);
   }
 
-  if (!result) {
-    return;
+  if (result) {
+    finishApply(result, json, explicitSince, storedSince, startedAt);
   }
-
-  if (result.ledgerError) {
-    failWithMessage(
-      sanitizeForTerminal(
-        `Files were handled but the ledger could not be saved (${result.ledgerError}); the sync point was not moved.`,
-      ),
-      json,
-    );
-    return;
-  }
-
-  if (result.failures.length > 0) {
-    warnPartialRead(
-      json,
-      failureMessage(result.failures.length, explicitSince),
-    );
-    return;
-  }
-
-  advanceBaseline(explicitSince, storedSince, startedAt);
 };
 
 export const runDeletionsCommand = async (
