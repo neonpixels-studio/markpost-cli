@@ -1,5 +1,6 @@
 import {
   existsSync,
+  unlinkSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -10,6 +11,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+
+  return { ...actual, unlinkSync: vi.fn(actual.unlinkSync) };
+});
 vi.mock("#src/libs/config.js", () => ({
   config: { get: vi.fn() },
 }));
@@ -304,19 +310,54 @@ describe("planPrune / applyPrune", () => {
     expect(existsSync(join(outside, "target.md"))).toBe(true);
   });
 
-  it("clears ledger entries for files already removed when a later removal fails", () => {
+  it("reports a failed removal, keeps it in the ledger, and still settles the rest", () => {
     writeNote("a.md", "alpha");
+    writeNote("c.md", "edited by hand");
     mkdirSync(join(vault, "b.md"));
     const entries = {
       [UUID_A]: entryFor("a.md", "alpha"),
       [UUID_B]: entryFor("b.md", "beta"),
+      [UUID_C]: entryFor("c.md", "original"),
     };
-    const plan = planPrune(tombstones(UUID_A, UUID_B), vault, entries);
+    const plan = planPrune(tombstones(UUID_A, UUID_B, UUID_C), vault, entries);
     plan.items[1].outcome = "remove";
 
-    expect(() => applyPrune(plan, vault)).toThrow(/could not remove: b\.md/);
+    const result = applyPrune(plan, vault);
+
+    expect(result.items.map(({ outcome }) => outcome)).toEqual([
+      "remove",
+      "failed",
+      "modified",
+    ]);
+    expect(result.failures).toHaveLength(1);
+    expect(result.failures[0]).toMatchObject({ uuid: UUID_B, path: "b.md" });
+    expect(result.failures[0].reason).toEqual(expect.any(String));
     expect(existsSync(join(vault, "a.md"))).toBe(false);
-    expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+    expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A, UUID_C]);
+  });
+
+  it("reports a removal that the file system refuses (injected failure)", () => {
+    writeNote("a.md", "alpha");
+    const entries = { [UUID_A]: entryFor("a.md", "alpha") };
+    const plan = planPrune(tombstones(UUID_A), vault, entries);
+    vi.mocked(unlinkSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error("EACCES: permission denied"), {
+        code: "EACCES",
+      });
+    });
+
+    const result = applyPrune(plan, vault);
+
+    expect(result.failures).toEqual([
+      {
+        uuid: UUID_A,
+        path: "a.md",
+        outcome: "failed",
+        reason: "EACCES: permission denied",
+      },
+    ]);
+    expect(removeLedgerEntries).toHaveBeenCalledWith([]);
+    expect(existsSync(join(vault, "a.md"))).toBe(true);
   });
 
   it("treats a file that vanished before apply as already removed", () => {
@@ -327,9 +368,25 @@ describe("planPrune / applyPrune", () => {
       untrackedCount: 0,
     };
 
-    applyPrune(plan, vault);
+    const result = applyPrune(plan, vault);
 
+    expect(result.items[0].outcome).toBe("missing");
+    expect(result.failures).toEqual([]);
     expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+  });
+
+  it("returns the per-file report when the ledger cannot be saved", () => {
+    writeNote("a.md", "alpha");
+    const entries = { [UUID_A]: entryFor("a.md", "alpha") };
+    const plan = planPrune(tombstones(UUID_A), vault, entries);
+    vi.mocked(removeLedgerEntries).mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+
+    const result = applyPrune(plan, vault);
+
+    expect(result.ledgerError).toBe("disk full");
+    expect(result.items.map(({ outcome }) => outcome)).toEqual(["remove"]);
   });
 
   it("does not treat prototype keys as ledger entries", () => {

@@ -212,48 +212,73 @@ export const planPrune = (
 const isMissingFileError = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-const removeFile = (vault: string, path: string): void => {
+const removeFile = (vault: string, path: string): PruneOutcome => {
   try {
     unlinkSync(resolveWithinVault(vault, path));
+    return "remove";
   } catch (error) {
-    // Vanished between planning and applying: the goal is met.
+    // Vanished between planning and applying: the goal is met, but this run
+    // did not remove it, so it is reported as already gone.
     if (!isMissingFileError(error)) {
       throw error;
     }
+
+    return "missing";
   }
 };
 
-const settleItem = (vault: string, item: PruneItem): void => {
-  if (item.outcome === "remove") {
-    removeFile(vault, item.path);
+const settleItem = (vault: string, item: PruneItem): PruneOutcome => {
+  if (item.outcome !== "remove") {
+    return item.outcome;
+  }
+
+  return removeFile(vault, item.path);
+};
+
+export type AppliedItem = {
+  uuid: string;
+  path: string;
+  outcome: PruneOutcome | "failed";
+  // Why the file could not be removed; only set when `outcome` is "failed".
+  reason?: string;
+};
+
+export type PruneResult = {
+  items: AppliedItem[];
+  failures: AppliedItem[];
+  // Set when the ledger could not be saved after files were already handled.
+  ledgerError?: string;
+};
+
+const applyItem = (vault: string, item: PruneItem): AppliedItem => {
+  try {
+    return { ...item, outcome: settleItem(vault, item) };
+  } catch (error) {
+    return { ...item, outcome: "failed", reason: messageFromError(error) };
   }
 };
 
-// Every entry is settled (removed, already gone, or left for the user and
-// reported once): the baseline moves past its tombstone, so keeping an entry
-// would never surface it again.
+// Every entry that did not fail is settled (removed, already gone, or left for
+// the user and reported once): the baseline moves past its tombstone, so
+// keeping an entry would never surface it again. A failed entry stays in the
+// ledger so the next run tries it again.
 //
 // Entries are settled one by one and the ledger is updated even when a later
-// file fails, so a partial run never leaves removed files tracked. Failures
-// are reported together after everything else was attempted.
-export const applyPrune = (plan: PrunePlan, vault: string): void => {
-  const settled: string[] = [];
-  const failures: string[] = [];
+// file fails, so a partial run never leaves removed files tracked. The result
+// carries every item's real outcome so the caller can report all of them.
+export const applyPrune = (plan: PrunePlan, vault: string): PruneResult => {
+  const items = plan.items.map((item) => applyItem(vault, item));
 
-  for (const item of plan.items) {
-    try {
-      settleItem(vault, item);
-      settled.push(item.uuid);
-    } catch (error) {
-      failures.push(`${item.path} (${messageFromError(error)})`);
-    }
+  const failures = items.filter(({ outcome }) => outcome === "failed");
+  const settled = items
+    .filter(({ outcome }) => outcome !== "failed")
+    .map(({ uuid }) => uuid);
+
+  try {
+    removeLedgerEntries(settled);
+  } catch (error) {
+    return { items, failures, ledgerError: messageFromError(error) };
   }
 
-  removeLedgerEntries(settled);
-
-  if (failures.length > 0) {
-    throw new Error(
-      `Removed ${settled.length} file(s) but could not remove: ${failures.join("; ")}`,
-    );
-  }
+  return { items, failures };
 };

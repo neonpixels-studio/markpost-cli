@@ -39,7 +39,7 @@ describe("records deletions", () => {
     process.exitCode = undefined;
 
     const { checkConfig } = await import("#src/libs/config.js");
-    const { fetchDeletionFeed, planPrune } =
+    const { fetchDeletionFeed, planPrune, applyPrune } =
       await import("#src/libs/deletions.js");
     vi.mocked(checkConfig).mockResolvedValue(true);
     vi.mocked(fetchDeletionFeed).mockResolvedValue({
@@ -49,6 +49,10 @@ describe("records deletions", () => {
       complete: true,
     });
     vi.mocked(planPrune).mockReturnValue(planWithOneRemoval);
+    vi.mocked(applyPrune).mockReturnValue({
+      items: planWithOneRemoval.items,
+      failures: [],
+    });
   });
 
   afterEach(() => {
@@ -197,11 +201,142 @@ describe("records deletions", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it("does not advance the baseline when applying the prune fails", async () => {
+  const MIXED_ITEMS = [
+    { uuid: "u1", path: "inbox/a.md", outcome: "remove" as const },
+    { uuid: "u2", path: "inbox/b.md", outcome: "missing" as const },
+    { uuid: "u3", path: "inbox/c.md", outcome: "modified" as const },
+    { uuid: "u4", path: "../d.md", outcome: "unsafe" as const },
+    {
+      uuid: "u5",
+      path: "inbox/e.md",
+      outcome: "failed" as const,
+      reason: "EACCES: permission denied",
+    },
+  ];
+
+  const mockMixedApply = async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+    vi.mocked(applyPrune).mockReturnValue({
+      items: MIXED_ITEMS,
+      failures: [MIXED_ITEMS[4]],
+    });
+  };
+
+  it("reports every file's outcome, counts only removals, and fails when one cannot be removed", async () => {
+    const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
+    await mockMixedApply();
+
+    await run("--apply");
+
+    const output = vi
+      .mocked(console.log)
+      .mock.calls.map(([line]) => line)
+      .join("\n");
+
+    expect(output).toContain("Removed: inbox/a.md");
+    expect(output).toContain("Already gone: inbox/b.md");
+    expect(output).toContain("Kept (edited since sync): inbox/c.md");
+    expect(output).toContain(
+      "Kept (not a plain file inside the vault): ../d.md",
+    );
+    expect(output).toContain(
+      "Could not remove: inbox/e.md (EACCES: permission denied)",
+    );
+    expect(output).toContain("Removed 1 file(s).");
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("1 file(s) could not be removed"),
+    );
+    expect(setLastDeletionSync).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("--json prints one document with the failures and nothing else on stdout", async () => {
+    const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
+    await mockMixedApply();
+
+    await run("--apply", "--json");
+
+    expect(console.log).toHaveBeenCalledTimes(1);
+
+    const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
+
+    expect(printed.applied).toBe(true);
+    expect(printed.files).toEqual([
+      { uuid: "u1", path: "inbox/a.md", outcome: "remove" },
+      { uuid: "u2", path: "inbox/b.md", outcome: "missing" },
+      { uuid: "u3", path: "inbox/c.md", outcome: "modified" },
+      { uuid: "u4", path: "../d.md", outcome: "unsafe" },
+      {
+        uuid: "u5",
+        path: "inbox/e.md",
+        outcome: "failed",
+        reason: "EACCES: permission denied",
+      },
+    ]);
+    expect(setLastDeletionSync).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("reports the files, fails, and keeps the baseline when the ledger cannot be saved", async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+    const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
+    vi.mocked(applyPrune).mockReturnValue({
+      items: planWithOneRemoval.items,
+      failures: [],
+      ledgerError: "disk full",
+    });
+
+    await run("--apply");
+
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("Removed: inbox/a.md"),
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "the ledger could not be saved (disk full); the sync point was not moved, so the next run will save the ledger.",
+      ),
+    );
+    expect(setLastDeletionSync).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("--json reports a ledger error and a failed file together on stderr, one document on stdout", async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+    vi.mocked(applyPrune).mockReturnValue({
+      items: MIXED_ITEMS,
+      failures: [MIXED_ITEMS[4]],
+      ledgerError: "disk full",
+    });
+
+    await run("--apply", "--json");
+
+    expect(console.log).toHaveBeenCalledTimes(1);
+
+    const error = JSON.parse(vi.mocked(console.error).mock.calls[0][0]);
+
+    expect(error.error).toBe("partial_read");
+    expect(error.message).toContain("1 file(s) could not be removed");
+    expect(error.message).toContain("disk full");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("tells the user to repeat --since when a removal fails under an explicit --since", async () => {
+    await mockMixedApply();
+
+    await run("--apply", "--since", "2026-11-01T00:00:00Z");
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "re-run with the same --since to try the failed files again",
+      ),
+    );
+  });
+
+  it("still fails loudly when applying the prune throws", async () => {
     const { applyPrune } = await import("#src/libs/deletions.js");
     const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
     vi.mocked(applyPrune).mockImplementation(() => {
-      throw new Error("Removed 0 file(s) but could not remove: a.md");
+      throw new Error("unexpected failure");
     });
 
     await run("--apply");
