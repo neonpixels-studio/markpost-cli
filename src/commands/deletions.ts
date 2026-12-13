@@ -193,9 +193,13 @@ const applyFailureMessage = (
   result: PruneResult,
   explicitSince?: string,
 ): string => {
+  const goal =
+    result.failures.length > 0
+      ? "try the failed files again"
+      : "save the ledger";
   const retry = explicitSince
-    ? "re-run with the same --since to try them again"
-    : "the next run tries them again";
+    ? `re-run with the same --since to ${goal}`
+    : `the next run will ${goal}`;
   const parts = [];
 
   if (result.failures.length > 0) {

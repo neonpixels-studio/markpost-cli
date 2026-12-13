@@ -292,7 +292,9 @@ describe("records deletions", () => {
       expect.stringContaining("Removed: inbox/a.md"),
     );
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("the ledger could not be saved (disk full)"),
+      expect.stringContaining(
+        "the ledger could not be saved (disk full); the sync point was not moved, so the next run will save the ledger.",
+      ),
     );
     expect(setLastDeletionSync).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
@@ -324,7 +326,9 @@ describe("records deletions", () => {
     await run("--apply", "--since", "2026-11-01T00:00:00Z");
 
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("re-run with the same --since"),
+      expect.stringContaining(
+        "re-run with the same --since to try the failed files again",
+      ),
     );
   });
 
@@ -332,7 +336,7 @@ describe("records deletions", () => {
     const { applyPrune } = await import("#src/libs/deletions.js");
     const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
     vi.mocked(applyPrune).mockImplementation(() => {
-      throw new Error("ledger write failed");
+      throw new Error("unexpected failure");
     });
 
     await run("--apply");
