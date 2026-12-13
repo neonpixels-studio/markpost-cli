@@ -315,6 +315,10 @@ async function runSyncCommand(args: string[]): Promise<void> {
 
 // The lock, or `null` after reporting why this sync must not run: another sync
 // holds it, or the config directory cannot be written.
+function printLockError(message: string): void {
+  console.error(chalk.redBright(sanitizeForTerminal(message)));
+}
+
 function takeSyncLock(): SyncLock | null {
   try {
     const result = acquireSyncLock(dirname(getConfigPath()));
@@ -327,20 +331,12 @@ function takeSyncLock(): SyncLock | null {
     const holderDetail = holder
       ? ` (process ${holder.pid}, started ${holder.startedAt})`
       : "";
-    console.error(
-      chalk.redBright(
-        sanitizeForTerminal(
-          `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
-        ),
-      ),
+    printLockError(
+      `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
     );
   } catch (error) {
-    console.error(
-      chalk.redBright(
-        sanitizeForTerminal(
-          `Could not take the sync lock: ${extractErrorMessage(error)}`,
-        ),
-      ),
+    printLockError(
+      `Could not take the sync lock: ${extractErrorMessage(error)}`,
     );
   }
 
@@ -348,34 +344,23 @@ function takeSyncLock(): SyncLock | null {
   return null;
 }
 
-function confirmLockHeld(lock: SyncLock): boolean {
-  try {
-    return lock.confirmHeld();
-  } catch (error) {
-    // Cannot prove the lock is ours, so treat it as lost rather than let the
-    // error escape the pass and end an autoSync loop with a raw stack.
-    console.error(
-      chalk.redBright(
-        sanitizeForTerminal(
-          `Could not confirm the sync lock: ${extractErrorMessage(error)}`,
-        ),
-      ),
-    );
-
-    return false;
-  }
-}
-
 function reportLostLock(lock: SyncLock): boolean {
-  if (confirmLockHeld(lock)) {
-    return false;
+  try {
+    if (lock.confirmHeld()) {
+      return false;
+    }
+
+    printLockError(
+      "Another process took over the sync lock. Stopping so two syncs never write at once.",
+    );
+  } catch (error) {
+    // Cannot prove the lock is ours, so stop rather than let the error escape
+    // the pass and end an autoSync loop with a raw stack.
+    printLockError(
+      `Could not confirm the sync lock: ${extractErrorMessage(error)}`,
+    );
   }
 
-  console.error(
-    chalk.redBright(
-      "Another process took over the sync lock. Stopping so two syncs never write at once.",
-    ),
-  );
   process.exitCode = 1;
   return true;
 }

@@ -266,7 +266,11 @@ const takeOverStaleLock = (
       return false;
     }
 
-    removeIfPresent(lockPath);
+    // A lock that vanished since the caller's look is not ours to delete: a
+    // process that does not use the guard may have just created a fresh one.
+    if (inspection.state === "stale") {
+      removeIfPresent(lockPath);
+    }
 
     return createExclusive(lockPath, contents);
   } finally {

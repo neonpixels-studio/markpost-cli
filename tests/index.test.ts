@@ -4427,6 +4427,9 @@ describe("index", () => {
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining("Could not confirm the sync lock: EBUSY"),
       );
+      expect(console.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("took over the sync lock"),
+      );
       expect(process.exitCode).toBe(1);
       expect(fetchAllRecords).not.toHaveBeenCalled();
       expect(writeMarkdown).not.toHaveBeenCalled();
