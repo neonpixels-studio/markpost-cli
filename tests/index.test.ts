@@ -4252,9 +4252,11 @@ describe("index", () => {
       const { fetchAllRecords, deleteRecords } =
         await import("#src/libs/records.js");
       const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
       const { default: yoctoSpinner } = await import("yocto-spinner");
 
       vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
       vi.mocked(fetchSettings).mockResolvedValue(mockSettings({ autoSync }));
       vi.mocked(fetchAllRecords).mockResolvedValue({
         ok: true,
@@ -4271,7 +4273,9 @@ describe("index", () => {
       "runs one pass without the scheduler when autoSync is %s",
       async (autoSync) => {
         process.argv = ["node", "index.js", "sync", "--once"];
-        const { fetchAllRecords } = await import("#src/libs/records.js");
+        const { fetchAllRecords, deleteRecords } =
+          await import("#src/libs/records.js");
+        const { writeMarkdown } = await import("#src/libs/markdown.js");
         const { runSyncWithAutoSchedule } =
           await import("#src/libs/scheduler.js");
         await arrangeOnce(autoSync);
@@ -4279,6 +4283,8 @@ describe("index", () => {
         await import("#src/index.js");
 
         expect(fetchAllRecords).toHaveBeenCalledTimes(1);
+        expect(writeMarkdown).toHaveBeenCalledTimes(1);
+        expect(deleteRecords).toHaveBeenCalledWith([mockRecord.uuid]);
         expect(runSyncWithAutoSchedule).not.toHaveBeenCalled();
         expect(process.exitCode).toBeUndefined();
       },
