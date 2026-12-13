@@ -31,6 +31,13 @@ updates:
           - patch
     # Your own `ignore:` list (with its key) goes in this section.
     # np-sync:begin repo-ignores
+    ignore:
+      # @inquirer/prompts 9 requires Node ^22.22.2 || ^24.15.0 || >=26.0.0, which
+      # is narrower than the engines.node range synced from the packages repo.
+      # Remove this once the declared engines.node range covers version 9
+      # (tests/engines-dependencies.test.ts then passes with it).
+      - dependency-name: "@inquirer/prompts"
+        update-types: ["version-update:semver-major"]
     # np-sync:end repo-ignores
   - package-ecosystem: github-actions
     directory: "/"
