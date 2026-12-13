@@ -29,6 +29,11 @@ export const DELETIONS_USAGE = `Deletions options:
   --apply           Remove the vault files the CLI wrote for records deleted on the
                     server. Without it nothing is changed: the command only reports
                     what it would remove (dry run)
+  --forget-unlocated
+                    With --apply, also drop ledger entries that were written before
+                    the CLI recorded their output directory and whose file is not
+                    in the current one. Without it they are kept, since the file
+                    may sit in another output directory
   --since <time>    ISO 8601 timestamp to read deletions from. Defaults to the last
                     time --apply completed. Markpost keeps deletions for 30 days; if
                     the window is older (or unknown) the command warns that the vault
@@ -43,7 +48,11 @@ const BASELINE_OVERLAP_MS = 60_000;
 const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
-type DeletionsArgs = { apply: boolean; since?: string };
+type DeletionsArgs = {
+  apply: boolean;
+  forgetUnlocated: boolean;
+  since?: string;
+};
 
 const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
   const { values, positionals } = parseArgs({
@@ -51,6 +60,7 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
     allowPositionals: true,
     options: {
       apply: { type: "boolean" },
+      "forget-unlocated": { type: "boolean" },
       since: { type: "string" },
       json: { type: "boolean" },
     },
@@ -72,7 +82,13 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
     );
   }
 
-  return { apply: values.apply ?? false, since };
+  const forgetUnlocated = values["forget-unlocated"] ?? false;
+
+  if (forgetUnlocated && !values.apply) {
+    throw new Error("--forget-unlocated only works together with --apply.");
+  }
+
+  return { apply: values.apply ?? false, forgetUnlocated, since };
 };
 
 const OUTCOME_LABELS = {
@@ -86,6 +102,18 @@ const OUTCOME_LABELS = {
     applied: "Kept (not a plain file inside the vault)",
     preview: "Would keep (not a plain file inside the vault)",
   },
+  elsewhere: {
+    applied: "Kept (written under another output directory)",
+    preview: "Would keep (written under another output directory)",
+  },
+  unlocated: {
+    applied: "Kept (not found; its output directory was never recorded)",
+    preview: "Would keep (not found; its output directory was never recorded)",
+  },
+  forgotten: {
+    applied: "Forgotten (not found; its output directory was never recorded)",
+    preview: "Forgotten (not found; its output directory was never recorded)",
+  },
   failed: { applied: "Could not remove", preview: "Could not remove" },
 } as const;
 
@@ -93,7 +121,11 @@ const describeItem = (item: AppliedItem, apply: boolean): string => {
   const label = OUTCOME_LABELS[item.outcome][apply ? "applied" : "preview"];
   const reason = item.reason ? ` (${sanitizeForTerminal(item.reason)})` : "";
 
-  return `  ${label}: ${sanitizeForTerminal(item.path)}${reason}`;
+  const root = item.root
+    ? ` [output directory: ${sanitizeForTerminal(item.root)}]`
+    : "";
+
+  return `  ${label}: ${sanitizeForTerminal(item.path)}${root}${reason}`;
 };
 
 const incompleteWarning = (since: string | undefined): string => {
@@ -109,6 +141,29 @@ const countOutcome = (
   outcome: AppliedItem["outcome"],
 ): number => items.filter((item) => item.outcome === outcome).length;
 
+const keptElsewhereNote = (
+  items: AppliedItem[],
+  since: string | undefined,
+): string | undefined => {
+  const count = countOutcome(items, "elsewhere");
+
+  if (count === 0) {
+    return undefined;
+  }
+
+  const from = since ?? "the date they were deleted";
+
+  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --since ${from} to prune them.`;
+};
+
+const keptUnlocatedNote = (items: AppliedItem[]): string | undefined => {
+  if (countOutcome(items, "unlocated") === 0) {
+    return undefined;
+  }
+
+  return "Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated to drop them.";
+};
+
 const printReport = (
   items: AppliedItem[],
   feed: DeletionFeed,
@@ -123,6 +178,10 @@ const printReport = (
     `${feed.tombstones.length} deleted record(s) on the server, ${items.length} with a file the CLI wrote.`,
   );
   items.forEach((item) => console.log(describeItem(item, apply)));
+
+  [keptElsewhereNote(items, since), keptUnlocatedNote(items)].forEach(
+    (note) => note && console.log(chalk.yellow(note)),
+  );
 
   if (apply) {
     console.log(`Removed ${countOutcome(items, "remove")} file(s).`);
@@ -146,10 +205,11 @@ const printJsonReport = (
     complete: feed.complete,
     deletedOnServer: feed.tombstones.length,
     untracked: plan.untrackedCount,
-    files: items.map(({ uuid, path, outcome, reason }) => ({
+    files: items.map(({ uuid, path, outcome, reason, root }) => ({
       uuid,
       path,
       outcome,
+      ...(root === undefined ? {} : { root }),
       ...(reason === undefined ? {} : { reason }),
     })),
   });
@@ -232,7 +292,7 @@ const finishApply = (
 };
 
 const runDeletions = async (
-  { apply, since: explicitSince }: DeletionsArgs,
+  { apply, forgetUnlocated, since: explicitSince }: DeletionsArgs,
   json: boolean,
 ): Promise<void> => {
   const startedAt = Date.now();
@@ -241,7 +301,9 @@ const runDeletions = async (
   const feed = await fetchDeletionFeed(since);
   const vault = ensureOutputDirectory();
   const plan = planPrune(feed.tombstones, vault);
-  const result = apply ? applyPrune(plan, vault) : undefined;
+  const result = apply
+    ? applyPrune(plan, vault, { forgetUnlocated })
+    : undefined;
   const items = result?.items ?? plan.items;
 
   if (json) {

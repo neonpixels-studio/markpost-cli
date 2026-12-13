@@ -38,6 +38,9 @@ vi.mock("#src/libs/markdown.js", () => ({
 vi.mock("#src/libs/settings.js", () => ({ fetchSettings: vi.fn() }));
 // The ledger is a conf-backed store under the developer's real config
 // directory; stub its writer so sync tests never touch it.
+vi.mock("#src/libs/vault-root.js", () => ({
+  resolveVaultRoot: vi.fn(() => "/resolved/vault"),
+}));
 vi.mock("#src/libs/vault-ledger.js", () => ({
   recordLedgerEntries: vi.fn(),
   removeLedgerEntries: vi.fn(),
@@ -3263,7 +3266,11 @@ describe("index", () => {
     await import("#src/index.js");
 
     expect(recordLedgerEntries).toHaveBeenCalledWith({
-      "abc-123": { path: "/mock/output/abc-123.md", contentHash: "hash" },
+      "abc-123": {
+        path: "/mock/output/abc-123.md",
+        contentHash: "hash",
+        root: "/resolved/vault",
+      },
     });
   });
 
