@@ -16,6 +16,30 @@ import type { WrittenRecordState } from "#src/libs/markdown.js";
 
 vi.mock("#src/libs/config.js", () => ({
   checkConfig: vi.fn().mockResolvedValue(true),
+  getConfigPath: vi.fn(() => "/markpost-test-config/config.json"),
+}));
+// The real lock and signal handling are covered with real processes in
+// tests/libs/sync-lock.test.ts and tests/commands/sync-process.test.ts; here
+// the lock is always free and no process-wide signal handler is installed.
+vi.mock("#src/libs/sync-lock.js", () => ({
+  acquireSyncLock: vi.fn(() => ({
+    acquired: true,
+    lock: { path: "/markpost-test-config/sync.lock", release: vi.fn() },
+  })),
+}));
+vi.mock("#src/libs/sync-signals.js", () => ({
+  NO_SHUTDOWN: {
+    shouldStop: () => false,
+    expectsAnotherPass: () => false,
+    runPass: (pass: () => Promise<boolean>) => pass(),
+    dispose: () => {},
+  },
+  installSyncShutdown: vi.fn(() => ({
+    shouldStop: () => false,
+    expectsAnotherPass: () => false,
+    runPass: (pass: () => Promise<boolean>) => pass(),
+    dispose: () => {},
+  })),
 }));
 // Keep the real module's exports (notably the MARK_* outcome constants and
 // PENDING_STATUS) so the tests compare against the same literals production
@@ -4244,6 +4268,101 @@ describe("index", () => {
       );
       expect(process.exitCode).toBe(1);
       expect(fetchAllRecords).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("sync lock", () => {
+    const arrangeSync = async () => {
+      const { fetchAllRecords, deleteRecords } =
+        await import("#src/libs/records.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { default: yoctoSpinner } = await import("yocto-spinner");
+
+      vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(fetchSettings).mockResolvedValue(mockSettings({}));
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [mockRecord],
+        partial: false,
+      });
+      vi.mocked(deleteRecords).mockResolvedValue({
+        meta: { deleted: 1 },
+        permanentlyFailed: false,
+      });
+
+      return { fetchAllRecords, writeMarkdown, deleteRecords };
+    };
+
+    it("exits non-zero without fetching or writing when another sync holds the lock", async () => {
+      process.argv = ["node", "index.js", "sync"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      const { fetchAllRecords, writeMarkdown, deleteRecords } =
+        await arrangeSync();
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: false,
+        path: "/markpost-test-config/sync.lock",
+        holder: { pid: 4242, startedAt: "2026-12-13T10:00:00.000Z" },
+      });
+
+      await import("#src/index.js");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Another sync is running (process 4242"),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+    });
+
+    it.each([["sync"], ["sync", "--once"]])(
+      "takes the lock for `%s` and releases it afterwards",
+      async (...args) => {
+        process.argv = ["node", "index.js", ...args];
+        const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+        const release = vi.fn();
+        vi.mocked(acquireSyncLock).mockReturnValueOnce({
+          acquired: true,
+          lock: { path: "/markpost-test-config/sync.lock", release },
+        });
+        await arrangeSync();
+
+        await import("#src/index.js");
+
+        expect(acquireSyncLock).toHaveBeenCalledTimes(1);
+        expect(release).toHaveBeenCalled();
+      },
+    );
+
+    it("neither takes nor checks the lock under --dry-run", async () => {
+      process.argv = ["node", "index.js", "sync", "--dry-run"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      const { buildWritePreview } = await import("#src/libs/markdown.js");
+      await arrangeSync();
+      vi.mocked(buildWritePreview).mockReturnValue([]);
+
+      await import("#src/index.js");
+
+      expect(acquireSyncLock).not.toHaveBeenCalled();
+    });
+
+    it("releases the lock when the pass fails", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      const release = vi.fn();
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: true,
+        lock: { path: "/markpost-test-config/sync.lock", release },
+      });
+      const { fetchAllRecords } = await arrangeSync();
+      vi.mocked(fetchAllRecords).mockRejectedValue(new Error("boom"));
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(release).toHaveBeenCalled();
     });
   });
 

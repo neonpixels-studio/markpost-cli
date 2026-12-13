@@ -115,6 +115,28 @@ markpost account settings:
 - **`conflictStrategy`** — how same-name files are handled (`suffix`,
   `overwrite`, or `skip`).
 
+**One sync at a time.** `markpost sync` (and `--once`) takes a lock file,
+`sync.lock`, in the same config directory as your settings (`markpost config
+path` shows it). A second sync started while one is running prints "Another
+sync is running", exits non-zero, and writes and changes nothing. The lock is
+released when the sync exits, fails, or is stopped. If a sync crashed, or the
+machine lost power, the next run takes the stale lock over by itself: it checks
+that the owning process is gone, and also that the owner has refreshed the lock
+within the last 5 minutes, so a process id that now belongs to some other program
+cannot block sync forever. `--dry-run` neither takes the lock nor is blocked by
+it.
+
+**Stopping with Ctrl-C.** `Ctrl-C` (or `SIGTERM`) while a pass is running does
+not interrupt it halfway: the pass finishes settling the records it has already
+written (the delete or mark-synced step, so the next run does not write them
+again as `-2` files), starts no new record, and then the process exits instead of
+scheduling another pass. Press `Ctrl-C` a second time to exit at once; records
+written but not yet settled may then be written again by the next run. Between
+passes, while `autoSync` is waiting for its next interval, `Ctrl-C` exits
+immediately. On Windows, `Ctrl-C` works the same way, but a process stopped any
+other way (Task Manager, `taskkill`) gets no chance to clean up; its lock is
+taken over by the next run once it is stale.
+
 Run `markpost sync --dry-run` to preview a sync before committing to it: it
 fetches your pending records and reports the exact plan — which files would be
 written (and whether each is a fresh write, an overwrite, or a skip under your
