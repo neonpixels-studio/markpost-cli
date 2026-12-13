@@ -196,16 +196,25 @@ const SYNC_COMMAND = "sync";
 // the single literal.
 const DRY_RUN_FLAG = "--dry-run";
 
+// Runs a single pass and exits even when the account's autoSync is on, so a
+// cron job or script doesn't leave a repeating process behind.
+const ONCE_FLAG = "--once";
+const SYNC_FLAGS = new Set([DRY_RUN_FLAG, ONCE_FLAG]);
+
 // The fetch/write/delete sync is destructive (it can delete server records),
 // so it must be requested explicitly by name — never triggered by a bare,
 // accidental `markpost`. Its usage lives here because the sync lives here.
-const SYNC_USAGE = `Usage: markpost sync [--dry-run]
+const SYNC_USAGE = `Usage: markpost sync [--dry-run] [--once]
 
   Fetch all pending records, write each to a markdown file, and (when
   autoDelete is enabled) delete the written records from the server
 
   --dry-run  Report which files would be written and which records would be
-             deleted (or marked synced) without writing or mutating anything`;
+             deleted (or marked synced) without writing or mutating anything
+  --once     Run a single pass and exit, even when autoSync is on (by default
+             autoSync repeats the sync every 5 minutes until stopped). The
+             exit code is non-zero if the pass failed, so cron can act on it:
+             */15 * * * * markpost sync --once`;
 
 // Tokens in the command position that print top-level help instead of running
 // a command. `help` is only a command word — as a sub-argument it could be a
@@ -252,7 +261,8 @@ const COMMANDS = new Map<string, Command>([
 // this runs (see dispatch), so anything reaching here is a genuine mistake.
 async function runSyncCommand(args: string[]): Promise<void> {
   const dryRun = args.includes(DRY_RUN_FLAG);
-  const unexpectedArgs = args.filter((arg) => arg !== DRY_RUN_FLAG);
+  const once = args.includes(ONCE_FLAG);
+  const unexpectedArgs = args.filter((arg) => !SYNC_FLAGS.has(arg));
 
   if (unexpectedArgs.length > 0) {
     console.error(
@@ -267,6 +277,13 @@ async function runSyncCommand(args: string[]): Promise<void> {
   // single, non-repeating run returns after one pass. A dry run always reports
   // back `false` (see runDefaultSync), so it previews once and never
   // self-schedules — a preview loop would be noise, not a sync.
+  // `--once` skips the scheduler entirely: one pass, and the exit code is the
+  // pass's own (set by runDefaultSync), same as a single pass without autoSync.
+  if (once) {
+    await runDefaultSync(dryRun, true);
+    return;
+  }
+
   await runSyncWithAutoSchedule(() => runDefaultSync(dryRun));
 }
 
@@ -1081,7 +1098,9 @@ function reportDryRunPlan(
 // `dryRun` short-circuits every mutation: it fetches and reports the exact
 // write/delete plan, then returns `false` so the run never writes, deletes,
 // marks synced, or self-schedules.
-async function runDefaultSync(dryRun = false): Promise<boolean> {
+// `once` forces a single pass: autoSync is treated as off so the failure
+// messages don't claim a daemon was stopped.
+async function runDefaultSync(dryRun = false, once = false): Promise<boolean> {
   const spinner = yoctoSpinner({ spinner: cliSpinners.dots });
 
   // Hoisted to function scope so the outer catch can honor it: a transient
@@ -1145,9 +1164,10 @@ async function runDefaultSync(dryRun = false): Promise<boolean> {
     // we don't spin up a self-scheduling daemon (mirrors the conservative
     // autoDelete above). Frontmatter defaults to on — the safe,
     // non-destructive default, matching how conflictStrategy falls back.
-    autoSync = settingsResult.ok
-      ? normalizeAutoSync(settings?.autoSync)
-      : false;
+    autoSync =
+      settingsResult.ok && !once
+        ? normalizeAutoSync(settings?.autoSync)
+        : false;
     const includeFrontmatter = settingsResult.ok
       ? normalizeFrontmatterEnabled(settings?.frontmatter)
       : true;
