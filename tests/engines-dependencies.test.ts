@@ -135,6 +135,12 @@ describe("runtime dependency engines", () => {
     const declared: string = readJson("package.json").engines.node;
     const { packages } = readJson("package-lock.json");
 
+    // Parse up front so a bad declared range is not blamed on a dependency.
+    expect(
+      () => parseRange(declared),
+      `package.json engines.node: ${declared}`,
+    ).not.toThrow();
+
     const unsupported = runtimeEngines(packages)
       .filter(
         ([path, required]) => !coversWithContext(path, required, declared),
