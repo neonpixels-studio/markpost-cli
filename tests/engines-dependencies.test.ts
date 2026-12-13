@@ -11,7 +11,6 @@ type Interval = { low: Version; high: Version };
 
 type LockPackage = {
   dev?: boolean;
-  devOptional?: boolean;
   engines?: { node?: string };
 };
 
@@ -34,6 +33,21 @@ const parseVersion = (text: string): Version => {
   return [major, minor, patch];
 };
 
+// A bare `22`, `22.18` or `22.18.0` matches only that major, minor or exact version.
+const bareUpperBound = (text: string): Version => {
+  const [major, minor, patch] = text.split(".").map(Number);
+
+  if (minor === undefined) {
+    return [major + 1, 0, 0];
+  }
+
+  if (patch === undefined) {
+    return [major, minor + 1, 0];
+  }
+
+  return [major, minor, patch + 1];
+};
+
 // Supports the forms engines ranges use here: `^x.y.z`, `>=x.y.z`, `x.y.z`.
 const parseComparator = (comparator: string): Interval => {
   const match = comparator.match(/^(\^|>=)?\s*(\d+(?:\.\d+){0,2})$/);
@@ -48,7 +62,11 @@ const parseComparator = (comparator: string): Interval => {
     return { low, high: NO_UPPER_BOUND };
   }
 
-  return { low, high: [low[0] + 1, 0, 0] };
+  if (match[1] === "^") {
+    return { low, high: [low[0] + 1, 0, 0] };
+  }
+
+  return { low, high: bareUpperBound(match[2]) };
 };
 
 const parseRange = (range: string): Interval[] =>
@@ -85,14 +103,29 @@ const rangeCovers = (required: string, declared: string): boolean => {
   );
 };
 
+const coversWithContext = (
+  path: string,
+  required: string,
+  declared: string,
+): boolean => {
+  try {
+    return rangeCovers(required, declared);
+  } catch (error) {
+    throw new Error(
+      `${path} has an engines.node this test cannot parse ("${required}"): ${(error as Error).message}`,
+      { cause: error },
+    );
+  }
+};
+
 // Everything reachable at runtime, including nested copies. Optional
-// dependencies are included (they install on most platforms); `dev` and
-// `devOptional` packages are only reachable from devDependencies.
+// dependencies are included (they install on most platforms); only packages
+// flagged `dev` (reachable solely from devDependencies) are skipped.
 const runtimeEngines = (
   packages: Record<string, LockPackage>,
 ): [string, string][] =>
   Object.entries(packages)
-    .filter(([path, entry]) => path && !entry.dev && !entry.devOptional)
+    .filter(([path, entry]) => path && !entry.dev)
     .flatMap(([path, entry]): [string, string][] =>
       entry.engines?.node ? [[path, entry.engines.node]] : [],
     );
@@ -103,7 +136,9 @@ describe("runtime dependency engines", () => {
     const { packages } = readJson("package-lock.json");
 
     const unsupported = runtimeEngines(packages)
-      .filter(([, required]) => !rangeCovers(required, declared))
+      .filter(
+        ([path, required]) => !coversWithContext(path, required, declared),
+      )
       .map(([path, required]) => `${path} requires ${required}`);
 
     expect(unsupported, `declared range: ${declared}`).toEqual([]);
@@ -127,5 +162,29 @@ describe("runtime dependency engines", () => {
     expect(rangeCovers(">=0.10.0", declared)).toBe(true);
     expect(rangeCovers(">= 12", declared)).toBe(true);
     expect(rangeCovers("^22.13.0 || ^24.0.0", declared)).toBe(false);
+    expect(rangeCovers("22.18.0", "^22.18.0")).toBe(false);
+    expect(rangeCovers("22.18", "^22.18.0")).toBe(false);
+    expect(rangeCovers("22", "^22.18.0")).toBe(true);
+  });
+
+  it("names the package when its engines range cannot be parsed", () => {
+    expect(() =>
+      coversWithContext("node_modules/odd", "~22.18.0", "^22.0.0"),
+    ).toThrow("node_modules/odd");
+  });
+
+  it("runtimeEngines skips only dev packages", () => {
+    const engines = { node: ">=1.0.0" };
+
+    expect(
+      runtimeEngines({
+        "": { engines },
+        "node_modules/a": { engines },
+        "node_modules/b": { engines, dev: true },
+        "node_modules/c": { engines, optional: true } as LockPackage,
+        "node_modules/d": { engines, devOptional: true } as LockPackage,
+        "node_modules/e": {},
+      }).map(([path]) => path),
+    ).toEqual(["node_modules/a", "node_modules/c", "node_modules/d"]);
   });
 });
