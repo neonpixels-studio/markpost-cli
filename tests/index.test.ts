@@ -24,7 +24,11 @@ vi.mock("#src/libs/config.js", () => ({
 vi.mock("#src/libs/sync-lock.js", () => ({
   acquireSyncLock: vi.fn(() => ({
     acquired: true,
-    lock: { path: "/markpost-test-config/sync.lock", release: vi.fn() },
+    lock: {
+      path: "/markpost-test-config/sync.lock",
+      isHeld: () => true,
+      release: vi.fn(),
+    },
   })),
 }));
 vi.mock("#src/libs/sync-signals.js", () => ({
@@ -4325,7 +4329,11 @@ describe("index", () => {
         const release = vi.fn();
         vi.mocked(acquireSyncLock).mockReturnValueOnce({
           acquired: true,
-          lock: { path: "/markpost-test-config/sync.lock", release },
+          lock: {
+            path: "/markpost-test-config/sync.lock",
+            isHeld: () => true,
+            release,
+          },
         });
         await arrangeSync();
 
@@ -4335,6 +4343,46 @@ describe("index", () => {
         expect(release).toHaveBeenCalled();
       },
     );
+
+    it("exits non-zero and syncs nothing when the lock cannot be created", async () => {
+      process.argv = ["node", "index.js", "sync"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      const { fetchAllRecords } = await arrangeSync();
+      vi.mocked(acquireSyncLock).mockImplementationOnce(() => {
+        throw new Error("EROFS: read-only file system");
+      });
+
+      await import("#src/index.js");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Could not take the sync lock: EROFS"),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+    });
+
+    it("stops before writing when another process took the lock over", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: true,
+        lock: {
+          path: "/markpost-test-config/sync.lock",
+          isHeld: () => false,
+          release: vi.fn(),
+        },
+      });
+      const { writeMarkdown, deleteRecords } = await arrangeSync();
+
+      await import("#src/index.js");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("took over the sync lock"),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+    });
 
     it("neither takes nor checks the lock under --dry-run", async () => {
       process.argv = ["node", "index.js", "sync", "--dry-run"];
@@ -4354,7 +4402,11 @@ describe("index", () => {
       const release = vi.fn();
       vi.mocked(acquireSyncLock).mockReturnValueOnce({
         acquired: true,
-        lock: { path: "/markpost-test-config/sync.lock", release },
+        lock: {
+          path: "/markpost-test-config/sync.lock",
+          isHeld: () => true,
+          release,
+        },
       });
       const { fetchAllRecords } = await arrangeSync();
       vi.mocked(fetchAllRecords).mockRejectedValue(new Error("boom"));

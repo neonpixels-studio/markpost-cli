@@ -75,7 +75,7 @@ import {
 import { hasJsonFlag } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { runSyncWithAutoSchedule } from "#src/libs/scheduler.js";
-import { acquireSyncLock } from "#src/libs/sync-lock.js";
+import { acquireSyncLock, SyncLock } from "#src/libs/sync-lock.js";
 import {
   installSyncShutdown,
   NO_SHUTDOWN,
@@ -286,23 +286,19 @@ async function runSyncCommand(args: string[]): Promise<void> {
     return;
   }
 
-  const lockResult = acquireSyncLock(dirname(getConfigPath()));
+  const lock = takeSyncLock();
 
-  if (!lockResult.acquired) {
-    const { holder } = lockResult;
-    const holderDetail = holder
-      ? ` (process ${holder.pid}, started ${holder.startedAt})`
-      : "";
-    console.error(
-      chalk.redBright(
-        `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${lockResult.path} and try again.`,
-      ),
-    );
-    process.exitCode = 1;
+  if (!lock) {
     return;
   }
 
-  const shutdown = installSyncShutdown({ release: lockResult.lock.release });
+  const signals = installSyncShutdown({ release: lock.release });
+  // A sync that lost its lock (another process took it over after this one
+  // stalled) must stop rather than write alongside the new owner.
+  const shutdown: SyncShutdown = {
+    ...signals,
+    shouldStop: () => signals.shouldStop() || reportLostLock(lock),
+  };
 
   try {
     await runSyncPasses({ dryRun, once, shutdown });
@@ -312,9 +308,56 @@ async function runSyncCommand(args: string[]): Promise<void> {
     // exit (the lock releases itself on `exit`, and a signal releases it too).
     if (!shutdown.expectsAnotherPass()) {
       shutdown.dispose();
-      lockResult.lock.release();
+      lock.release();
     }
   }
+}
+
+// The lock, or `null` after reporting why this sync must not run: another sync
+// holds it, or the config directory cannot be written.
+function takeSyncLock(): SyncLock | null {
+  try {
+    const result = acquireSyncLock(dirname(getConfigPath()));
+
+    if (result.acquired) {
+      return result.lock;
+    }
+
+    const { holder } = result;
+    const holderDetail = holder
+      ? ` (process ${holder.pid}, started ${holder.startedAt})`
+      : "";
+    console.error(
+      chalk.redBright(
+        `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
+      ),
+    );
+  } catch (error) {
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(
+          `Could not take the sync lock: ${extractErrorMessage(error)}`,
+        ),
+      ),
+    );
+  }
+
+  process.exitCode = 1;
+  return null;
+}
+
+function reportLostLock(lock: SyncLock): boolean {
+  if (lock.isHeld()) {
+    return false;
+  }
+
+  console.error(
+    chalk.redBright(
+      "Another process took over the sync lock. Stopping so two syncs never write at once.",
+    ),
+  );
+  process.exitCode = 1;
+  return true;
 }
 
 async function runSyncPasses({

@@ -48,6 +48,10 @@ export type SyncLockHolder = Pick<LockRecord, "pid" | "startedAt"> | null;
 
 export type SyncLock = {
   readonly path: string;
+  // False once another process has taken the lock over (this one stopped
+  // refreshing it, for example across a long machine sleep). A sync that no
+  // longer holds the lock must not write.
+  isHeld: () => boolean;
   // Safe to call any number of times, and never removes a lock another process
   // has since taken over.
   release: () => void;
@@ -134,6 +138,13 @@ const isRecordStale = (
     return false;
   }
 
+  // A process takes the lock once, so its own pid in a lock it did not just
+  // write is a predecessor's: a restarted container commonly reuses pid and
+  // hostname, and would otherwise find itself alive and "holding" the lock.
+  if (record.pid === environment.pid) {
+    return true;
+  }
+
   return !environment.isProcessAlive(record.pid);
 };
 
@@ -178,9 +189,15 @@ const createExclusive = (path: string, contents: string): boolean => {
 
   try {
     writeSync(descriptor, contents);
-  } finally {
+  } catch (error) {
+    // An empty file would read as "being written" and block every sync until
+    // it ages out, so never leave one behind.
     closeSync(descriptor);
+    removeIfPresent(path);
+    throw error;
   }
+
+  closeSync(descriptor);
 
   return true;
 };
@@ -189,20 +206,22 @@ const removeIfPresent = (path: string): void => {
   readIfPresent(() => unlinkSync(path));
 };
 
-const removeIfOwnedBy = (lockPath: string, token: string): void => {
-  const text = readIfPresent(() => readFileSync(lockPath, "utf8"));
+const isOwnedBy = (path: string, token: string): boolean => {
+  const text = readIfPresent(() => readFileSync(path, "utf8"));
 
-  if (text === undefined || parseRecord(text)?.token !== token) {
+  return text !== undefined && parseRecord(text)?.token === token;
+};
+
+const removeIfOwnedBy = (path: string, token: string): void => {
+  if (!isOwnedBy(path, token)) {
     return;
   }
 
-  removeIfPresent(lockPath);
+  removeIfPresent(path);
 };
 
 const refreshIfOwnedBy = (lockPath: string, token: string): boolean => {
-  const text = readIfPresent(() => readFileSync(lockPath, "utf8"));
-
-  if (text === undefined || parseRecord(text)?.token !== token) {
+  if (!isOwnedBy(lockPath, token)) {
     return false;
   }
 
@@ -220,9 +239,11 @@ const refreshIfOwnedBy = (lockPath: string, token: string): boolean => {
 const takeOverStaleLock = (
   lockPath: string,
   guardPath: string,
-  contents: string,
+  record: LockRecord,
   environment: SyncLockEnvironment,
 ): boolean => {
+  const contents = JSON.stringify(record);
+
   if (!createExclusive(guardPath, contents)) {
     discardAbandonedGuard(guardPath, environment);
 
@@ -232,7 +253,8 @@ const takeOverStaleLock = (
   try {
     const inspection = inspectLock(lockPath, environment);
 
-    if (inspection.state === "held") {
+    // Another process may have judged the guard abandoned and replaced it.
+    if (inspection.state === "held" || !isOwnedBy(guardPath, record.token)) {
       return false;
     }
 
@@ -240,7 +262,7 @@ const takeOverStaleLock = (
 
     return createExclusive(lockPath, contents);
   } finally {
-    removeIfPresent(guardPath);
+    removeIfOwnedBy(guardPath, record.token);
   }
 };
 
@@ -298,8 +320,46 @@ const buildLock = (lockPath: string, token: string): SyncLock => {
   // Covers a normal exit and an uncaught error, which skip the caller's cleanup.
   process.once("exit", release);
 
-  return { path: lockPath, release };
+  return { path: lockPath, isHeld: () => isOwnedBy(lockPath, token), release };
 };
+
+type AcquireAttempt =
+  | { outcome: "acquired" }
+  | { outcome: "held"; holder: SyncLockHolder }
+  | { outcome: "retry" };
+
+const attemptAcquire = (
+  lockPath: string,
+  guardPath: string,
+  record: LockRecord,
+  environment: SyncLockEnvironment,
+): AcquireAttempt => {
+  if (createExclusive(lockPath, JSON.stringify(record))) {
+    return { outcome: "acquired" };
+  }
+
+  const inspection = inspectLock(lockPath, environment);
+
+  if (inspection.state === "held") {
+    return { outcome: "held", holder: inspection.record };
+  }
+
+  if (
+    inspection.state === "stale" &&
+    takeOverStaleLock(lockPath, guardPath, record, environment)
+  ) {
+    return { outcome: "acquired" };
+  }
+
+  return { outcome: "retry" };
+};
+
+const buildLockRecord = (environment: SyncLockEnvironment): LockRecord => ({
+  pid: environment.pid,
+  hostname: environment.hostname,
+  startedAt: new Date(environment.now()).toISOString(),
+  token: randomUUID(),
+});
 
 // Takes the sync lock in `directory`, or says who holds it. Stale locks (a
 // crashed owner, or one that stopped refreshing) are taken over transparently.
@@ -311,33 +371,20 @@ export const acquireSyncLock = (
 
   const lockPath = join(directory, SYNC_LOCK_FILENAME);
   const guardPath = join(directory, TAKEOVER_FILENAME);
-  const record: LockRecord = {
-    pid: environment.pid,
-    hostname: environment.hostname,
-    startedAt: new Date(environment.now()).toISOString(),
-    token: randomUUID(),
-  };
-  const contents = JSON.stringify(record);
+  const record = buildLockRecord(environment);
   let holder: SyncLockHolder = null;
 
   for (let attempt = 0; attempt < MAX_ACQUIRE_ATTEMPTS; attempt++) {
-    if (createExclusive(lockPath, contents)) {
+    const result = attemptAcquire(lockPath, guardPath, record, environment);
+
+    if (result.outcome === "acquired") {
       return { acquired: true, lock: buildLock(lockPath, record.token) };
     }
 
-    const inspection = inspectLock(lockPath, environment);
-
-    if (inspection.state === "held") {
-      holder = inspection.record;
+    if (result.outcome === "held") {
+      holder = result.holder;
 
       break;
-    }
-
-    if (
-      inspection.state === "stale" &&
-      takeOverStaleLock(lockPath, guardPath, contents, environment)
-    ) {
-      return { acquired: true, lock: buildLock(lockPath, record.token) };
     }
   }
 

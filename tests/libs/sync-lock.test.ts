@@ -148,7 +148,31 @@ describe("sync lock", () => {
     expect(readFileSync(lockPath, "utf8")).toContain("successor-token");
   });
 
+  it("reports whether it still holds the lock", () => {
+    const result = acquire(environmentFor(1111));
+
+    if (!result.acquired) {
+      throw new Error("expected the acquisition to succeed");
+    }
+
+    expect(result.lock.isHeld()).toBe(true);
+
+    writeFileSync(lockPath, lockRecord(2222, "successor-token"));
+
+    expect(result.lock.isHeld()).toBe(false);
+
+    rmSync(lockPath);
+
+    expect(result.lock.isHeld()).toBe(false);
+  });
+
   describe("stale locks", () => {
+    it("takes over a leftover lock that carries this very process id, as after a container restart", () => {
+      writeFileSync(lockPath, lockRecord(1111));
+
+      expect(acquire(environmentFor(1111)).acquired).toBe(true);
+    });
+
     it("takes over a lock whose process no longer exists", () => {
       writeFileSync(lockPath, lockRecord(DEAD_PID));
 
