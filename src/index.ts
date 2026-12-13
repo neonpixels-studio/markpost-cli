@@ -348,8 +348,26 @@ function takeSyncLock(): SyncLock | null {
   return null;
 }
 
+function confirmLockHeld(lock: SyncLock): boolean {
+  try {
+    return lock.confirmHeld();
+  } catch (error) {
+    // Cannot prove the lock is ours, so treat it as lost rather than let the
+    // error escape the pass and end an autoSync loop with a raw stack.
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(
+          `Could not confirm the sync lock: ${extractErrorMessage(error)}`,
+        ),
+      ),
+    );
+
+    return false;
+  }
+}
+
 function reportLostLock(lock: SyncLock): boolean {
-  if (lock.confirmHeld()) {
+  if (confirmLockHeld(lock)) {
     return false;
   }
 

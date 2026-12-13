@@ -4406,6 +4406,33 @@ describe("index", () => {
       expect(deleteRecords).not.toHaveBeenCalled();
     });
 
+    it("stops cleanly when confirming the lock throws an I/O error", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: true,
+        lock: {
+          path: "/markpost-test-config/sync.lock",
+          confirmHeld: () => {
+            throw new Error("EBUSY: resource busy");
+          },
+          release: vi.fn(),
+        },
+      });
+      const { fetchAllRecords, writeMarkdown, deleteRecords } =
+        await arrangeSync();
+
+      await import("#src/index.js");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Could not confirm the sync lock: EBUSY"),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+    });
+
     it("stops before writing when the lock is taken over during the fetch", async () => {
       process.argv = ["node", "index.js", "sync", "--once"];
       const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
