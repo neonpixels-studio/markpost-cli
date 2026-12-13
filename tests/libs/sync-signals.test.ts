@@ -170,6 +170,63 @@ describe("installSyncShutdown", () => {
   });
 });
 
+describe("installSyncShutdown per platform", () => {
+  const realPlatform = process.platform;
+  const watched = ["SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"] as const;
+  const originalListeners = watched.map((signal) => ({
+    signal,
+    listeners: process.rawListeners(signal),
+  }));
+
+  const installOnPlatform = async (platform: NodeJS.Platform) => {
+    Object.defineProperty(process, "platform", { value: platform });
+    vi.resetModules();
+    const { installSyncShutdown: install } =
+      await import("#src/libs/sync-signals.js");
+    const exit = vi.fn() as unknown as (code: number) => never;
+
+    return {
+      exit,
+      shutdown: install({ release: vi.fn(), exit, log: vi.fn() }),
+    };
+  };
+
+  afterEach(() => {
+    Object.defineProperty(process, "platform", { value: realPlatform });
+    originalListeners.forEach(({ signal, listeners }) => {
+      process.removeAllListeners(signal);
+      listeners.forEach((listener) =>
+        process.on(signal, listener as NodeJS.SignalsListener),
+      );
+    });
+  });
+
+  it("on win32 handles SIGTERM as well as SIGBREAK", async () => {
+    const { shutdown, exit } = await installOnPlatform("win32");
+
+    expect(process.listenerCount("SIGTERM")).toBe(1);
+    expect(process.listenerCount("SIGBREAK")).toBe(1);
+
+    process.emit("SIGBREAK", "SIGBREAK");
+
+    expect(exit).toHaveBeenCalledTimes(1);
+
+    shutdown.dispose();
+
+    expect(process.listenerCount("SIGBREAK")).toBe(0);
+    expect(process.listenerCount("SIGTERM")).toBe(0);
+  });
+
+  it("off win32 does not listen for SIGBREAK", async () => {
+    const { shutdown } = await installOnPlatform("linux");
+
+    expect(process.listenerCount("SIGTERM")).toBe(1);
+    expect(process.listenerCount("SIGBREAK")).toBe(0);
+
+    shutdown.dispose();
+  });
+});
+
 describe("NO_SHUTDOWN", () => {
   it("runs the pass unchanged and never asks to stop", async () => {
     await expect(NO_SHUTDOWN.runPass(async () => true)).resolves.toBe(true);

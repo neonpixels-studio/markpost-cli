@@ -14,13 +14,16 @@ const SIGNAL_EXIT_CODES: Record<string, number> = {
 
 // SIGHUP is a closed terminal or dropped SSH session (Node reports a Windows
 // console close as SIGHUP too); without it the process dies between writing and
-// settling. Windows has no SIGTERM, and Ctrl+Break arrives as SIGBREAK. A
+// settling. Node never raises SIGTERM on Windows (process.kill(pid, "SIGTERM")
+// there is a hard kill), but a listener for it is accepted and harmless, so it
+// is registered everywhere. Ctrl+Break arrives as SIGBREAK, Windows only. A
 // process killed any other way gets no handler at all; the lock's
 // stale-takeover covers that case.
+const COMMON_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
 const HANDLED_SIGNALS: NodeJS.Signals[] =
   process.platform === "win32"
-    ? ["SIGINT", "SIGHUP", "SIGBREAK"]
-    : ["SIGINT", "SIGTERM", "SIGHUP"];
+    ? [...COMMON_SIGNALS, "SIGBREAK"]
+    : COMMON_SIGNALS;
 
 // A spinner that was mid-frame leaves the cursor hidden; a pass cut short by a
 // second signal never reaches the spinner's own cleanup.
