@@ -313,12 +313,12 @@ async function runSyncCommand(args: string[]): Promise<void> {
   }
 }
 
-// The lock, or `null` after reporting why this sync must not run: another sync
-// holds it, or the config directory cannot be written.
 function printLockError(message: string): void {
   console.error(chalk.redBright(sanitizeForTerminal(message)));
 }
 
+// The lock, or `null` after reporting why this sync must not run: another sync
+// holds it, or the config directory cannot be written.
 function takeSyncLock(): SyncLock | null {
   try {
     const result = acquireSyncLock(dirname(getConfigPath()));
