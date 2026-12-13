@@ -136,7 +136,11 @@ does without the flag. The 5-minute `autoSync` interval is unchanged.
 Same-title protection (`conflictStrategy`) only lasts for one process, so
 separate `--once` runs do not share it. For cron, prefer `conflictStrategy=suffix`
 over `overwrite`, which can replace an earlier record's file with a later record
-of the same title.
+of the same title. If a run writes a record but fails to delete it or mark it
+synced, the next `--once` run does not recognize that file: `suffix` writes a
+duplicate and `skip` leaves the record pending. Act on the first non-zero exit.
+Runs must not overlap (there is no lock between processes), so keep the cron
+interval longer than a pass can take.
 
 These settings live on your markpost account. View or change them from the CLI
 with the `settings` command (each `set` field is a `key=value` pair; pass more
