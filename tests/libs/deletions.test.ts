@@ -368,9 +368,25 @@ describe("planPrune / applyPrune", () => {
       untrackedCount: 0,
     };
 
-    applyPrune(plan, vault);
+    const result = applyPrune(plan, vault);
 
+    expect(result.items[0].outcome).toBe("missing");
+    expect(result.failures).toEqual([]);
     expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+  });
+
+  it("returns the per-file report when the ledger cannot be saved", () => {
+    writeNote("a.md", "alpha");
+    const entries = { [UUID_A]: entryFor("a.md", "alpha") };
+    const plan = planPrune(tombstones(UUID_A), vault, entries);
+    vi.mocked(removeLedgerEntries).mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+
+    const result = applyPrune(plan, vault);
+
+    expect(result.ledgerError).toBe("disk full");
+    expect(result.items.map(({ outcome }) => outcome)).toEqual(["remove"]);
   });
 
   it("does not treat prototype keys as ledger entries", () => {

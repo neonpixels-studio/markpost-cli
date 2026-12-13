@@ -277,6 +277,37 @@ describe("records deletions", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("reports the files, fails, and keeps the baseline when the ledger cannot be saved", async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+    const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");
+    vi.mocked(applyPrune).mockReturnValue({
+      items: planWithOneRemoval.items,
+      failures: [],
+      ledgerError: "disk full",
+    });
+
+    await run("--apply");
+
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("Removed: inbox/a.md"),
+    );
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("disk full"),
+    );
+    expect(setLastDeletionSync).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("tells the user to repeat --since when a removal fails under an explicit --since", async () => {
+    await mockMixedApply();
+
+    await run("--apply", "--since", "2026-11-01T00:00:00Z");
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("re-run with the same --since"),
+    );
+  });
+
   it("still fails loudly when applying the prune throws", async () => {
     const { applyPrune } = await import("#src/libs/deletions.js");
     const { setLastDeletionSync } = await import("#src/libs/vault-ledger.js");

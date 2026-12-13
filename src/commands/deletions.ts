@@ -188,8 +188,13 @@ const advanceBaseline = (
   setLastDeletionSync(new Date(startedAt - BASELINE_OVERLAP_MS).toISOString());
 };
 
-const failureMessage = (count: number): string =>
-  `${count} file(s) could not be removed and stay tracked; the sync point was not moved, so the next run tries them again.`;
+const failureMessage = (count: number, explicitSince?: string): string => {
+  const retry = explicitSince
+    ? "re-run with the same --since to try them again"
+    : "the next run tries them again";
+
+  return `${count} file(s) could not be removed and stay tracked; the sync point was not moved, so ${retry}.`;
+};
 
 const runDeletions = async (
   { apply, since: explicitSince }: DeletionsArgs,
@@ -215,8 +220,21 @@ const runDeletions = async (
     return;
   }
 
+  if (result.ledgerError) {
+    failWithMessage(
+      sanitizeForTerminal(
+        `Files were handled but the ledger could not be saved (${result.ledgerError}); the sync point was not moved.`,
+      ),
+      json,
+    );
+    return;
+  }
+
   if (result.failures.length > 0) {
-    warnPartialRead(json, failureMessage(result.failures.length));
+    warnPartialRead(
+      json,
+      failureMessage(result.failures.length, explicitSince),
+    );
     return;
   }
 

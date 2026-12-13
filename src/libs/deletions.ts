@@ -212,21 +212,27 @@ export const planPrune = (
 const isMissingFileError = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-const removeFile = (vault: string, path: string): void => {
+const removeFile = (vault: string, path: string): PruneOutcome => {
   try {
     unlinkSync(resolveWithinVault(vault, path));
+    return "remove";
   } catch (error) {
-    // Vanished between planning and applying: the goal is met.
+    // Vanished between planning and applying: the goal is met, but this run
+    // did not remove it, so it is reported as already gone.
     if (!isMissingFileError(error)) {
       throw error;
     }
+
+    return "missing";
   }
 };
 
-const settleItem = (vault: string, item: PruneItem): void => {
-  if (item.outcome === "remove") {
-    removeFile(vault, item.path);
+const settleItem = (vault: string, item: PruneItem): PruneOutcome => {
+  if (item.outcome !== "remove") {
+    return item.outcome;
   }
+
+  return removeFile(vault, item.path);
 };
 
 export type AppliedItem = {
@@ -240,12 +246,13 @@ export type AppliedItem = {
 export type PruneResult = {
   items: AppliedItem[];
   failures: AppliedItem[];
+  // Set when the ledger could not be saved after files were already handled.
+  ledgerError?: string;
 };
 
 const applyItem = (vault: string, item: PruneItem): AppliedItem => {
   try {
-    settleItem(vault, item);
-    return item;
+    return { ...item, outcome: settleItem(vault, item) };
   } catch (error) {
     return { ...item, outcome: "failed", reason: messageFromError(error) };
   }
@@ -262,12 +269,16 @@ const applyItem = (vault: string, item: PruneItem): AppliedItem => {
 export const applyPrune = (plan: PrunePlan, vault: string): PruneResult => {
   const items = plan.items.map((item) => applyItem(vault, item));
 
-  removeLedgerEntries(
-    items.filter(({ outcome }) => outcome !== "failed").map(({ uuid }) => uuid),
-  );
+  const failures = items.filter(({ outcome }) => outcome === "failed");
+  const settled = items
+    .filter(({ outcome }) => outcome !== "failed")
+    .map(({ uuid }) => uuid);
 
-  return {
-    items,
-    failures: items.filter(({ outcome }) => outcome === "failed"),
-  };
+  try {
+    removeLedgerEntries(settled);
+  } catch (error) {
+    return { items, failures, ledgerError: messageFromError(error) };
+  }
+
+  return { items, failures };
 };
