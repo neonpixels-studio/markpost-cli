@@ -29,6 +29,7 @@ vi.mock("#src/libs/records.js", async (importOriginal) => ({
 vi.mock("#src/libs/markdown.js", () => ({
   writeMarkdown: vi.fn(),
   ensureOutputDirectory: vi.fn(),
+  requireExistingOutputDirectory: vi.fn(() => "/mock/output"),
   buildWritePreview: vi.fn(),
   // Identity by default: the absolute-to-vault-relative conversion itself is
   // covered in tests/libs/markdown.test.ts; here it only needs to flow the
@@ -36,11 +37,11 @@ vi.mock("#src/libs/markdown.js", () => ({
   toVaultRelativePath: vi.fn((path: string) => path),
 }));
 vi.mock("#src/libs/settings.js", () => ({ fetchSettings: vi.fn() }));
-// The ledger is a conf-backed store under the developer's real config
-// directory; stub its writer so sync tests never touch it.
 vi.mock("#src/libs/vault-root.js", () => ({
   resolveVaultRoot: vi.fn(() => "/resolved/vault"),
 }));
+// The ledger is a conf-backed store under the developer's real config
+// directory; stub its writer so sync tests never touch it.
 vi.mock("#src/libs/vault-ledger.js", () => ({
   recordLedgerEntries: vi.fn(),
   removeLedgerEntries: vi.fn(),

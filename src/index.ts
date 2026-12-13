@@ -18,6 +18,7 @@ import {
 import {
   buildWritePreview,
   ensureOutputDirectory,
+  requireExistingOutputDirectory,
   toVaultRelativePath,
   writeMarkdown,
   WritePreview,
@@ -757,7 +758,7 @@ function forgetSettledRecords(
 // to, so the failure is reported instead of hidden.
 function currentVaultRoot(): string | undefined {
   try {
-    return resolveVaultRoot(ensureOutputDirectory());
+    return resolveVaultRoot(requireExistingOutputDirectory());
   } catch (error) {
     warnMessage(
       `Could not resolve the output directory for \`records deletions\`: ${messageFromError(error)}`,

@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -99,6 +100,7 @@ const mockWriteFileSyncRejectingExistingPaths = (
 vi.mock("node:fs", () => ({
   existsSync: vi.fn(),
   lstatSync: vi.fn(),
+  statSync: vi.fn(),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
@@ -2117,14 +2119,28 @@ describe("requireExistingOutputDirectory", () => {
   });
 
   it("fails loudly instead of creating a missing directory", () => {
-    vi.mocked(existsSync).mockReturnValue(false);
+    vi.mocked(statSync).mockReturnValue(undefined);
 
-    expect(() => requireExistingOutputDirectory()).toThrow("does not exist");
+    expect(() => requireExistingOutputDirectory()).toThrow(
+      "not an existing directory",
+    );
     expect(mkdirSync).not.toHaveBeenCalled();
   });
 
+  it("rejects a regular file in place of the directory", () => {
+    vi.mocked(statSync).mockReturnValue({
+      isDirectory: () => false,
+    } as ReturnType<typeof statSync>);
+
+    expect(() => requireExistingOutputDirectory()).toThrow(
+      "not an existing directory",
+    );
+  });
+
   it("returns an existing directory", () => {
-    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(statSync).mockReturnValue({
+      isDirectory: () => true,
+    } as ReturnType<typeof statSync>);
 
     expect(requireExistingOutputDirectory()).toBe(outputDirectory);
   });

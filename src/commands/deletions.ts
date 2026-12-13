@@ -48,6 +48,9 @@ const BASELINE_OVERLAP_MS = 60_000;
 const ISO_TIMESTAMP_PATTERN =
   /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
+const isIsoTimestamp = (value: string): boolean =>
+  ISO_TIMESTAMP_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
+
 type DeletionsArgs = {
   apply: boolean;
   forgetUnlocated: boolean;
@@ -73,10 +76,7 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
 
   const { since } = values;
 
-  if (
-    since !== undefined &&
-    (!ISO_TIMESTAMP_PATTERN.test(since) || Number.isNaN(Date.parse(since)))
-  ) {
+  if (since !== undefined && !isIsoTimestamp(since)) {
     throw new Error(
       "--since must be an ISO 8601 timestamp with a timezone, e.g. 2026-11-01T00:00:00Z.",
     );
@@ -144,7 +144,12 @@ const countOutcome = (
 const earliestDeletion = (
   tombstones: DeletionFeed["tombstones"],
 ): string | undefined => {
-  return tombstones.map(({ deletedAt }) => deletedAt).sort()[0];
+  // `deletedAt` comes from the server and ends up in a command the user is
+  // told to run, so only a well-formed timestamp is ever echoed.
+  return tombstones
+    .map(({ deletedAt }) => deletedAt)
+    .filter(isIsoTimestamp)
+    .sort((first, second) => Date.parse(first) - Date.parse(second))[0];
 };
 
 const rerunSince = (

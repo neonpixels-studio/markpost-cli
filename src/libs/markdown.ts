@@ -2,6 +2,7 @@ import {
   writeFileSync,
   existsSync,
   lstatSync,
+  statSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -880,9 +881,9 @@ const requireOutputDirectory = (): string => {
 export const requireExistingOutputDirectory = (): string => {
   const outputDirectory = requireOutputDirectory();
 
-  if (!existsSync(outputDirectory)) {
+  if (!statSync(outputDirectory, { throwIfNoEntry: false })?.isDirectory()) {
     throw Error(
-      `Output directory ${outputDirectory} does not exist. Reconnect or restore it, or point the output directory at the vault your notes are in.`,
+      `Output directory ${outputDirectory} is not an existing directory. Reconnect or restore it, or point the output directory at the vault your notes are in.`,
     );
   }
 

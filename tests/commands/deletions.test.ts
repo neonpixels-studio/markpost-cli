@@ -156,6 +156,34 @@ describe("records deletions", () => {
     );
   });
 
+  it("never echoes a malformed server timestamp into the suggested command", async () => {
+    const { fetchDeletionFeed, planPrune, applyPrune } =
+      await import("#src/libs/deletions.js");
+    const elsewhere = {
+      uuid: "u1",
+      path: "a.md",
+      outcome: "elsewhere" as const,
+      root: "/old",
+    };
+    vi.mocked(fetchDeletionFeed).mockResolvedValue({
+      tombstones: [
+        { recordUuid: "u1", filePath: null, deletedAt: "\u001b[2Jevil" },
+      ],
+      complete: true,
+    });
+    vi.mocked(planPrune).mockReturnValue({
+      items: [elsewhere],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [elsewhere], failures: [] });
+
+    await run("--apply");
+
+    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(printed).not.toContain("evil");
+    expect(printed).toContain("--since <time of the deletion>");
+  });
+
   it("passes --forget-unlocated to applyPrune and rejects it without --apply", async () => {
     const { applyPrune } = await import("#src/libs/deletions.js");
 
