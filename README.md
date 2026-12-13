@@ -120,8 +120,8 @@ markpost account settings:
 path` shows it). A second sync started while one is running prints "Another
 sync is running", exits non-zero, and writes and changes nothing. The lock is
 released when the sync exits, fails, or is stopped. If a sync crashed, or the
-machine lost power, the next run takes the stale lock over by itself: it checks
-that the owning process is gone, and also that the owner has refreshed the lock
+machine lost power, the next run takes the stale lock over by itself. A lock is
+stale when its owning process is gone, or when the owner has not refreshed it
 within the last 5 minutes, so a process id that now belongs to some other program
 cannot block sync forever. `--dry-run` neither takes the lock nor is blocked by
 it. A running sync that finds another process has taken its lock (for example
