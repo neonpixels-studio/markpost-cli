@@ -4246,6 +4246,159 @@ describe("index", () => {
       expect(fetchAllRecords).not.toHaveBeenCalled();
     });
   });
+
+  describe("sync --once", () => {
+    const arrangeOnce = async (autoSync: boolean) => {
+      const { fetchAllRecords, deleteRecords } =
+        await import("#src/libs/records.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { default: yoctoSpinner } = await import("yocto-spinner");
+
+      vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(fetchSettings).mockResolvedValue(mockSettings({ autoSync }));
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [mockRecord],
+        partial: false,
+      });
+      vi.mocked(deleteRecords).mockResolvedValue({
+        meta: { deleted: 1 },
+        permanentlyFailed: false,
+      });
+    };
+
+    it.each([true, false])(
+      "runs one pass without the scheduler when autoSync is %s",
+      async (autoSync) => {
+        process.argv = ["node", "index.js", "sync", "--once"];
+        const { fetchAllRecords, deleteRecords } =
+          await import("#src/libs/records.js");
+        const { writeMarkdown } = await import("#src/libs/markdown.js");
+        const { runSyncWithAutoSchedule } =
+          await import("#src/libs/scheduler.js");
+        await arrangeOnce(autoSync);
+
+        await import("#src/index.js");
+
+        expect(fetchAllRecords).toHaveBeenCalledTimes(1);
+        expect(writeMarkdown).toHaveBeenCalledTimes(1);
+        expect(deleteRecords).toHaveBeenCalledWith([mockRecord.uuid]);
+        expect(runSyncWithAutoSchedule).not.toHaveBeenCalled();
+        expect(process.exitCode).toBeUndefined();
+      },
+    );
+
+    it("still goes through the scheduler without --once", async () => {
+      process.argv = ["node", "index.js", "sync"];
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      await arrangeOnce(true);
+
+      await import("#src/index.js");
+
+      expect(runSyncWithAutoSchedule).toHaveBeenCalledTimes(1);
+    });
+
+    it("combines with --dry-run and writes nothing", async () => {
+      process.argv = ["node", "index.js", "sync", "--once", "--dry-run"];
+      const { deleteRecords, markRecordsSynced } =
+        await import("#src/libs/records.js");
+      const { writeMarkdown, buildWritePreview } =
+        await import("#src/libs/markdown.js");
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      await arrangeOnce(true);
+      vi.mocked(buildWritePreview).mockReturnValue([
+        {
+          record: mockRecord,
+          path: "/mock/output/test-title.md",
+          action: "write",
+        },
+      ]);
+
+      await import("#src/index.js");
+
+      expect(buildWritePreview).toHaveBeenCalled();
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+      expect(markRecordsSynced).not.toHaveBeenCalled();
+      expect(runSyncWithAutoSchedule).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("exits non-zero after a failed pass and does not schedule another", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      await arrangeOnce(true);
+      vi.mocked(fetchAllRecords).mockResolvedValue({ ok: false });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(runSyncWithAutoSchedule).not.toHaveBeenCalled();
+    });
+
+    it("exits non-zero on a partly failed pass (mark-synced) without claiming auto-sync was stopped", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { markRecordsSynced } = await import("#src/libs/records.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      await arrangeOnce(true);
+      vi.mocked(fetchSettings).mockResolvedValue(
+        mockSettings({ autoSync: true, autoDelete: false }),
+      );
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(markRecordsSynced).mockResolvedValue({
+        outcomes: [MARK_FAILED],
+        abortReason: "permanent",
+      });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(mockSpinner.error).toHaveBeenCalled();
+      expect(mockSpinner.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("auto-sync was stopped"),
+      );
+    });
+
+    it("exits non-zero on a partly failed pass (delete) without claiming auto-sync was stopped", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { deleteRecords } = await import("#src/libs/records.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      await arrangeOnce(true);
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(deleteRecords).mockResolvedValue({
+        meta: null,
+        permanentlyFailed: true,
+      });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(mockSpinner.error).toHaveBeenCalled();
+      expect(mockSpinner.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("auto-sync was stopped"),
+      );
+    });
+
+    it("rejects unexpected arguments alongside --once", async () => {
+      process.argv = ["node", "index.js", "sync", "--once", "oops"];
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+
+      await import("#src/index.js");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Unexpected arguments: oops"),
+      );
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+    });
+  });
   // Invite-only alpha: a 401/403 most likely means the user has no invited
   // account. The mocked `records` command hits the real `assertApiSuccess`
   // seam and reports through the real `failWithMessage`, the same path every

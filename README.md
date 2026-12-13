@@ -94,8 +94,9 @@ markpost account settings:
 
 - **`autoSync`** — when on (markpost's default), the sync does not exit after
   one pass: it self-schedules and re-runs every 5 minutes, staying in the
-  foreground until you stop it with `Ctrl-C`. A one-line banner announces this
-  at startup. When off, `markpost sync` syncs once and exits. Records already
+  foreground until you stop it with `Ctrl-C`. When off, `markpost sync` syncs
+  once and exits. Pass `--once` to run a single pass and exit whatever the
+  setting is (see below). Records already
   written during a session are not re-written on later iterations; a record
   edited on the server after it was synced is not re-fetched until you restart
   the process (the record contract carries no mutation timestamp to detect the
@@ -121,6 +122,25 @@ written (and whether each is a fresh write, an overwrite, or a skip under your
 server — without writing any file, creating the output directory, deleting, or
 marking anything. A dry run previews once and never self-schedules, even with
 `autoSync` on.
+
+Run `markpost sync --once` for scripts and cron: it runs one pass and exits even
+when `autoSync` is on, and combines with `--dry-run`. The exit code is `0` when
+the pass succeeded and non-zero when it failed (including a partly failed pass,
+for example records written but not marked synced), exactly as a single pass
+does without the flag. The 5-minute `autoSync` interval is unchanged.
+
+```cron
+*/15 * * * * markpost sync --once
+```
+
+Same-title protection (`conflictStrategy`) only lasts for one process, so
+separate `--once` runs do not share it. For cron, prefer `conflictStrategy=suffix`
+over `overwrite`, which can replace an earlier record's file with a later record
+of the same title. If a run writes a record but fails to delete it or mark it
+synced, the next `--once` run does not recognize that file: `suffix` writes a
+duplicate and `skip` leaves the record pending. Act on the first non-zero exit.
+Runs must not overlap (there is no lock between processes), so keep the cron
+interval longer than a pass can take.
 
 These settings live on your markpost account. View or change them from the CLI
 with the `settings` command (each `set` field is a `key=value` pair; pass more
