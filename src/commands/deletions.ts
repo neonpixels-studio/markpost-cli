@@ -3,14 +3,18 @@ import chalk from "chalk";
 import { describeApiError } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
 import {
+  AppliedItem,
   applyPrune,
   DeletionFeed,
   fetchDeletionFeed,
   planPrune,
-  PruneItem,
   PrunePlan,
 } from "#src/libs/deletions.js";
-import { failWithMessage, warnMessage } from "#src/libs/errors.js";
+import {
+  failWithMessage,
+  warnMessage,
+  warnPartialRead,
+} from "#src/libs/errors.js";
 import { ensureOutputDirectory } from "#src/libs/markdown.js";
 import { printJson } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
@@ -81,12 +85,14 @@ const OUTCOME_LABELS = {
     applied: "Kept (not a plain file inside the vault)",
     preview: "Would keep (not a plain file inside the vault)",
   },
+  failed: { applied: "Could not remove", preview: "Could not remove" },
 } as const;
 
-const describeItem = (item: PruneItem, apply: boolean): string => {
+const describeItem = (item: AppliedItem, apply: boolean): string => {
   const label = OUTCOME_LABELS[item.outcome][apply ? "applied" : "preview"];
+  const reason = item.reason ? ` (${sanitizeForTerminal(item.reason)})` : "";
 
-  return `  ${label}: ${sanitizeForTerminal(item.path)}`;
+  return `  ${label}: ${sanitizeForTerminal(item.path)}${reason}`;
 };
 
 const incompleteWarning = (since: string | undefined): string => {
@@ -97,8 +103,13 @@ const incompleteWarning = (since: string | undefined): string => {
   return `Deletion history is not complete: the starting point is ${reason}. Notes deleted before the retained window may still be in your vault; compare it against \`markpost export\` if that matters.`;
 };
 
+const countOutcome = (
+  items: AppliedItem[],
+  outcome: AppliedItem["outcome"],
+): number => items.filter((item) => item.outcome === outcome).length;
+
 const printReport = (
-  plan: PrunePlan,
+  items: AppliedItem[],
   feed: DeletionFeed,
   since: string | undefined,
   apply: boolean,
@@ -108,17 +119,22 @@ const printReport = (
   }
 
   console.log(
-    `${feed.tombstones.length} deleted record(s) on the server, ${plan.items.length} with a file the CLI wrote.`,
+    `${feed.tombstones.length} deleted record(s) on the server, ${items.length} with a file the CLI wrote.`,
   );
-  plan.items.forEach((item) => console.log(describeItem(item, apply)));
+  items.forEach((item) => console.log(describeItem(item, apply)));
 
-  if (!apply && plan.items.some((item) => item.outcome === "remove")) {
+  if (apply) {
+    console.log(`Removed ${countOutcome(items, "remove")} file(s).`);
+  }
+
+  if (!apply && items.some((item) => item.outcome === "remove")) {
     console.log(chalk.yellow("Dry run: re-run with --apply to remove them."));
   }
 };
 
 const printJsonReport = (
   plan: PrunePlan,
+  items: AppliedItem[],
   feed: DeletionFeed,
   since: string | undefined,
   apply: boolean,
@@ -129,10 +145,11 @@ const printJsonReport = (
     complete: feed.complete,
     deletedOnServer: feed.tombstones.length,
     untracked: plan.untrackedCount,
-    files: plan.items.map(({ uuid, path, outcome }) => ({
+    files: items.map(({ uuid, path, outcome, reason }) => ({
       uuid,
       path,
       outcome,
+      ...(reason === undefined ? {} : { reason }),
     })),
   });
 };
@@ -171,6 +188,9 @@ const advanceBaseline = (
   setLastDeletionSync(new Date(startedAt - BASELINE_OVERLAP_MS).toISOString());
 };
 
+const failureMessage = (count: number): string =>
+  `${count} file(s) could not be removed and stay tracked; the sync point was not moved, so the next run tries them again.`;
+
 const runDeletions = async (
   { apply, since: explicitSince }: DeletionsArgs,
   json: boolean,
@@ -182,17 +202,25 @@ const runDeletions = async (
   const vault = ensureOutputDirectory();
   const plan = planPrune(feed.tombstones, vault);
 
-  if (apply) {
-    applyPrune(plan, vault);
-    advanceBaseline(explicitSince, storedSince, startedAt);
-  }
+  const result = apply ? applyPrune(plan, vault) : undefined;
+  const items = result?.items ?? plan.items;
 
   if (json) {
-    printJsonReport(plan, feed, since, apply);
+    printJsonReport(plan, items, feed, since, apply);
+  } else {
+    printReport(items, feed, since, apply);
+  }
+
+  if (!result) {
     return;
   }
 
-  printReport(plan, feed, since, apply);
+  if (result.failures.length > 0) {
+    warnPartialRead(json, failureMessage(result.failures.length));
+    return;
+  }
+
+  advanceBaseline(explicitSince, storedSince, startedAt);
 };
 
 export const runDeletionsCommand = async (
