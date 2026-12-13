@@ -191,9 +191,8 @@ const [commandName, ...commandArgs] = process.argv.slice(2);
 
 const SYNC_COMMAND = "sync";
 
-// The one flag `sync` accepts: preview the exact write/delete plan without
-// touching disk or the server. Named so the parse check and usage text share
-// the single literal.
+// Previews the exact write/delete plan without touching disk or the server.
+// Named so the parse check and usage text share the single literal.
 const DRY_RUN_FLAG = "--dry-run";
 
 // Runs a single pass and exits even when the account's autoSync is on, so a
@@ -273,18 +272,18 @@ async function runSyncCommand(args: string[]): Promise<void> {
     return;
   }
 
+  // `--once` skips the scheduler entirely: one pass, and the exit code is the
+  // pass's own (set by runDefaultSync), same as a single pass without autoSync.
+  if (once) {
+    await runDefaultSync({ dryRun, once });
+    return;
+  }
+
   // The scheduler self-repeats the sync when a run reports `autoSync` on; a
   // single, non-repeating run returns after one pass. A dry run always reports
   // back `false` (see runDefaultSync), so it previews once and never
   // self-schedules — a preview loop would be noise, not a sync.
-  // `--once` skips the scheduler entirely: one pass, and the exit code is the
-  // pass's own (set by runDefaultSync), same as a single pass without autoSync.
-  if (once) {
-    await runDefaultSync(dryRun, true);
-    return;
-  }
-
-  await runSyncWithAutoSchedule(() => runDefaultSync(dryRun));
+  await runSyncWithAutoSchedule(() => runDefaultSync({ dryRun }));
 }
 
 // Aggregate each command's own USAGE string rather than maintaining a second,
@@ -1100,7 +1099,10 @@ function reportDryRunPlan(
 // marks synced, or self-schedules.
 // `once` forces a single pass: autoSync is treated as off so the failure
 // messages don't claim a daemon was stopped.
-async function runDefaultSync(dryRun = false, once = false): Promise<boolean> {
+async function runDefaultSync({
+  dryRun = false,
+  once = false,
+}: { dryRun?: boolean; once?: boolean } = {}): Promise<boolean> {
   const spinner = yoctoSpinner({ spinner: cliSpinners.dots });
 
   // Hoisted to function scope so the outer catch can honor it: a transient

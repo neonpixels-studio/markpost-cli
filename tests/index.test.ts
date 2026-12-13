@@ -4336,6 +4336,50 @@ describe("index", () => {
       expect(runSyncWithAutoSchedule).not.toHaveBeenCalled();
     });
 
+    it("exits non-zero on a partly failed pass (mark-synced) without claiming auto-sync was stopped", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { markRecordsSynced } = await import("#src/libs/records.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      await arrangeOnce(true);
+      vi.mocked(fetchSettings).mockResolvedValue(
+        mockSettings({ autoSync: true, autoDelete: false }),
+      );
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(markRecordsSynced).mockResolvedValue({
+        outcomes: [MARK_FAILED],
+        abortReason: "permanent",
+      });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(mockSpinner.error).toHaveBeenCalled();
+      expect(mockSpinner.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("auto-sync was stopped"),
+      );
+    });
+
+    it("exits non-zero on a partly failed pass (delete) without claiming auto-sync was stopped", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { deleteRecords } = await import("#src/libs/records.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      await arrangeOnce(true);
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(deleteRecords).mockResolvedValue({
+        meta: null,
+        permanentlyFailed: true,
+      });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(mockSpinner.error).toHaveBeenCalled();
+      expect(mockSpinner.error).not.toHaveBeenCalledWith(
+        expect.stringContaining("auto-sync was stopped"),
+      );
+    });
+
     it("rejects unexpected arguments alongside --once", async () => {
       process.argv = ["node", "index.js", "sync", "--once", "oops"];
       const { fetchAllRecords } = await import("#src/libs/records.js");

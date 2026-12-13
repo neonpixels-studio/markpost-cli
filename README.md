@@ -133,6 +133,11 @@ does without the flag. The 5-minute `autoSync` interval is unchanged.
 */15 * * * * markpost sync --once
 ```
 
+Same-title protection (`conflictStrategy`) only lasts for one process, so
+separate `--once` runs do not share it. For cron, prefer `conflictStrategy=suffix`
+over `overwrite`, which can replace an earlier record's file with a later record
+of the same title.
+
 These settings live on your markpost account. View or change them from the CLI
 with the `settings` command (each `set` field is a `key=value` pair; pass more
 than one to change several at once):
