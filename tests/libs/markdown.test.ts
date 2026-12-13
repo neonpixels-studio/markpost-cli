@@ -17,6 +17,7 @@ import {
   ensureOutputDirectory,
   MAX_COLLISION_SUFFIX,
   readMarkdown,
+  requireExistingOutputDirectory,
   toVaultRelativePath,
   writeMarkdown,
 } from "#src/libs/markdown.js";
@@ -2101,6 +2102,31 @@ describe("ensureOutputDirectory", () => {
     vi.mocked(existsSync).mockReturnValue(true);
     ensureOutputDirectory();
     expect(mkdirSync).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("requireExistingOutputDirectory", () => {
+  beforeEach(() => {
+    process.env.OUTPUT_DIRECTORY = outputDirectory;
+    vi.mocked(config.get).mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    delete process.env.OUTPUT_DIRECTORY;
+    vi.clearAllMocks();
+  });
+
+  it("fails loudly instead of creating a missing directory", () => {
+    vi.mocked(existsSync).mockReturnValue(false);
+
+    expect(() => requireExistingOutputDirectory()).toThrow("does not exist");
+    expect(mkdirSync).not.toHaveBeenCalled();
+  });
+
+  it("returns an existing directory", () => {
+    vi.mocked(existsSync).mockReturnValue(true);
+
+    expect(requireExistingOutputDirectory()).toBe(outputDirectory);
   });
 });
 

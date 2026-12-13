@@ -291,7 +291,8 @@ describe("planPrune / applyPrune", () => {
     it("reports an entry written under another output directory without touching either vault", () => {
       writeNote("inbox/a.md", "alpha");
       const otherVault = mkdtempSync(join(tmpdir(), "markpost-cli-prune-old-"));
-      writeFileSync(join(otherVault, "a.md"), "alpha");
+      mkdirSync(join(otherVault, "inbox"));
+      writeFileSync(join(otherVault, "inbox/a.md"), "alpha");
       const entries = {
         [UUID_A]: { ...entryFor("inbox/a.md", "alpha"), root: otherVault },
       };
@@ -306,7 +307,7 @@ describe("planPrune / applyPrune", () => {
       expect(result.items[0].outcome).toBe("elsewhere");
       expect(removeLedgerEntries).toHaveBeenCalledWith([]);
       expect(existsSync(join(vault, "inbox/a.md"))).toBe(true);
-      expect(existsSync(join(otherVault, "a.md"))).toBe(true);
+      expect(existsSync(join(otherVault, "inbox/a.md"))).toBe(true);
       rmSync(otherVault, { recursive: true, force: true });
     });
 

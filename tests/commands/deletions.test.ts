@@ -7,7 +7,7 @@ vi.mock("#src/libs/deletions.js", () => ({
   applyPrune: vi.fn(),
 }));
 vi.mock("#src/libs/markdown.js", () => ({
-  ensureOutputDirectory: vi.fn(() => "/vault"),
+  requireExistingOutputDirectory: vi.fn(() => "/vault"),
 }));
 vi.mock("#src/libs/vault-ledger.js", () => ({
   getLastDeletionSync: vi.fn(),
@@ -152,7 +152,7 @@ describe("records deletions", () => {
     await run("--apply");
 
     expect(console.log).toHaveBeenCalledWith(
-      expect.stringContaining("--forget-unlocated"),
+      expect.stringMatching(/--forget-unlocated --since 2026-11-17T00:00:00Z/),
     );
   });
 

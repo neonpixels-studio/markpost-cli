@@ -874,6 +874,21 @@ const requireOutputDirectory = (): string => {
   return outputDirectory;
 };
 
+// For readers of the vault (`records deletions`): an output directory that is
+// gone (an unmounted drive, a renamed folder) must fail loudly, not be
+// recreated empty, or every tracked file would read as already deleted.
+export const requireExistingOutputDirectory = (): string => {
+  const outputDirectory = requireOutputDirectory();
+
+  if (!existsSync(outputDirectory)) {
+    throw Error(
+      `Output directory ${outputDirectory} does not exist. Reconnect or restore it, or point the output directory at the vault your notes are in.`,
+    );
+  }
+
+  return outputDirectory;
+};
+
 // Non-mutating preview of the path the `suffix` strategy would land on: walk
 // `<slug>.md`, `<slug>-2.md`, ... and return the first that is neither already on
 // disk nor already claimed by an earlier record in this same batch. Uses

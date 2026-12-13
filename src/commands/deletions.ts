@@ -16,7 +16,7 @@ import {
   warnMessage,
   warnPartialRead,
 } from "#src/libs/errors.js";
-import { ensureOutputDirectory } from "#src/libs/markdown.js";
+import { requireExistingOutputDirectory } from "#src/libs/markdown.js";
 import { printJson } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { parseOrFailWithUsage } from "#src/libs/usage.js";
@@ -30,7 +30,7 @@ export const DELETIONS_USAGE = `Deletions options:
                     server. Without it nothing is changed: the command only reports
                     what it would remove (dry run)
   --forget-unlocated
-                    With --apply, also drop ledger entries that were written before
+                    With --apply (and --since reaching back to the deletion), also drop ledger entries that were written before
                     the CLI recorded their output directory and whose file is not
                     in the current one. Without it they are kept, since the file
                     may sit in another output directory
@@ -141,9 +141,22 @@ const countOutcome = (
   outcome: AppliedItem["outcome"],
 ): number => items.filter((item) => item.outcome === outcome).length;
 
+const earliestDeletion = (
+  tombstones: DeletionFeed["tombstones"],
+): string | undefined => {
+  return tombstones.map(({ deletedAt }) => deletedAt).sort()[0];
+};
+
+const rerunSince = (
+  since: string | undefined,
+  tombstones: DeletionFeed["tombstones"],
+): string => {
+  return since ?? earliestDeletion(tombstones) ?? "<time of the deletion>";
+};
+
 const keptElsewhereNote = (
   items: AppliedItem[],
-  since: string | undefined,
+  rerun: string,
 ): string | undefined => {
   const count = countOutcome(items, "elsewhere");
 
@@ -151,17 +164,18 @@ const keptElsewhereNote = (
     return undefined;
   }
 
-  const from = since ?? "the date they were deleted";
-
-  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --since ${from} to prune them.`;
+  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them.`;
 };
 
-const keptUnlocatedNote = (items: AppliedItem[]): string | undefined => {
+const keptUnlocatedNote = (
+  items: AppliedItem[],
+  rerun: string,
+): string | undefined => {
   if (countOutcome(items, "unlocated") === 0) {
     return undefined;
   }
 
-  return "Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated to drop them.";
+  return `Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated --since ${rerun} to drop them.`;
 };
 
 const printReport = (
@@ -179,7 +193,9 @@ const printReport = (
   );
   items.forEach((item) => console.log(describeItem(item, apply)));
 
-  [keptElsewhereNote(items, since), keptUnlocatedNote(items)].forEach(
+  const rerun = rerunSince(since, feed.tombstones);
+
+  [keptElsewhereNote(items, rerun), keptUnlocatedNote(items, rerun)].forEach(
     (note) => note && console.log(chalk.yellow(note)),
   );
 
@@ -299,7 +315,7 @@ const runDeletions = async (
   const storedSince = getLastDeletionSync();
   const since = explicitSince ?? storedSince;
   const feed = await fetchDeletionFeed(since);
-  const vault = ensureOutputDirectory();
+  const vault = requireExistingOutputDirectory();
   const plan = planPrune(feed.tombstones, vault);
   const result = apply
     ? applyPrune(plan, vault, { forgetUnlocated })

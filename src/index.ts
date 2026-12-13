@@ -777,7 +777,6 @@ function rememberSettledFiles(
   settled: WrittenRecord[],
 ): void {
   const entries: { [uuid: string]: LedgerEntry } = {};
-  const root = currentVaultRoot();
 
   for (const { record } of settled) {
     const state = writtenState.get(record.uuid);
@@ -789,12 +788,19 @@ function rememberSettledFiles(
     entries[record.uuid] = {
       path: toVaultRelativePath(state.path),
       contentHash: state.contentHash,
-      ...(root === undefined ? {} : { root }),
     };
   }
 
   if (Object.keys(entries).length === 0) {
     return;
+  }
+
+  const root = currentVaultRoot();
+
+  if (root !== undefined) {
+    Object.values(entries).forEach((entry) => {
+      entry.root = root;
+    });
   }
 
   try {
