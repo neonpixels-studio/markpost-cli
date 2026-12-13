@@ -372,13 +372,19 @@ async function runSyncPasses({
   shutdown: SyncShutdown;
 }): Promise<void> {
   const runPass = (passOptions: { once?: boolean }) =>
-    shutdown.runPass(() =>
-      runDefaultSync({
+    shutdown.runPass(async () => {
+      // No pass starts after a stop request or a lost lock, even one that
+      // would find nothing to fetch and so never reach the pre-write check.
+      if (shutdown.shouldStop()) {
+        return false;
+      }
+
+      return runDefaultSync({
         dryRun,
         ...passOptions,
         shouldStop: shutdown.shouldStop,
-      }),
-    );
+      });
+    });
 
   // `--once` skips the scheduler entirely: one pass, and the exit code is the
   // pass's own (set by runDefaultSync), same as a single pass without autoSync.
@@ -1377,6 +1383,8 @@ async function runDefaultSync({
           "Stopped before writing anything — the records stay pending on the server.",
         ),
       );
+      // Incomplete, so a `sync --once && next-step` chain must not carry on.
+      process.exitCode = 1;
       return false;
     }
 

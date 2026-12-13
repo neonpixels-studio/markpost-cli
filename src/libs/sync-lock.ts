@@ -379,6 +379,25 @@ const buildLockRecord = (environment: SyncLockEnvironment): LockRecord => ({
   token: randomUUID(),
 });
 
+const attemptUntilSettled = (
+  lockPath: string,
+  guardPath: string,
+  record: LockRecord,
+  environment: SyncLockEnvironment,
+): AcquireAttempt => {
+  let result: AcquireAttempt = { outcome: "retry" };
+
+  for (
+    let attempt = 0;
+    attempt < MAX_ACQUIRE_ATTEMPTS && result.outcome === "retry";
+    attempt++
+  ) {
+    result = attemptAcquire(lockPath, guardPath, record, environment);
+  }
+
+  return result;
+};
+
 // Takes the sync lock in `directory`, or says who holds it. Stale locks (a
 // crashed owner, or one that stopped refreshing) are taken over transparently.
 export const acquireSyncLock = (
@@ -390,21 +409,13 @@ export const acquireSyncLock = (
   const lockPath = join(directory, SYNC_LOCK_FILENAME);
   const guardPath = join(directory, TAKEOVER_FILENAME);
   const record = buildLockRecord(environment);
-  let holder: SyncLockHolder = null;
+  const result = attemptUntilSettled(lockPath, guardPath, record, environment);
 
-  for (let attempt = 0; attempt < MAX_ACQUIRE_ATTEMPTS; attempt++) {
-    const result = attemptAcquire(lockPath, guardPath, record, environment);
-
-    if (result.outcome === "acquired") {
-      return { acquired: true, lock: buildLock(lockPath, record.token) };
-    }
-
-    if (result.outcome === "held") {
-      holder = result.holder;
-
-      break;
-    }
+  if (result.outcome === "acquired") {
+    return { acquired: true, lock: buildLock(lockPath, record.token) };
   }
+
+  const holder = result.outcome === "held" ? result.holder : null;
 
   return { acquired: false, path: lockPath, holder };
 };

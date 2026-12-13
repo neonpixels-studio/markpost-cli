@@ -110,15 +110,19 @@ describe("installSyncShutdown", () => {
     await passResult;
   });
 
-  it("treats a closed terminal (SIGHUP) like Ctrl-C", () => {
+  it("winds down on a closed terminal (SIGHUP) without treating a repeat as a force exit", async () => {
     const { shutdown, exit } = install();
-    const { pass } = openPass();
-    void shutdown.runPass(pass);
+    const { pass, finish } = openPass();
+    const passResult = shutdown.runPass(pass);
 
     process.emit("SIGHUP", "SIGHUP");
     process.emit("SIGHUP", "SIGHUP");
 
-    expect(exit).toHaveBeenCalledWith(129);
+    expect(shutdown.shouldStop()).toBe(true);
+    expect(exit).not.toHaveBeenCalled();
+
+    finish();
+    await passResult;
   });
 
   it("passes the scheduler's decision through when no signal arrived", async () => {

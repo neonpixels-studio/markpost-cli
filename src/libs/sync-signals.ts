@@ -86,7 +86,9 @@ export const installSyncShutdown = ({
       return leaveNow(process.exitCode ? Number(process.exitCode) : 0);
     }
 
-    if (stopRequested) {
+    // A terminal close can deliver SIGHUP more than once; that is not the user
+    // asking to abandon the pass.
+    if (stopRequested && signal !== "SIGHUP") {
       log("Exiting now. Records already written may be written again.");
       return leaveNow(signalExitCode);
     }

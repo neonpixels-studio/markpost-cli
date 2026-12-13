@@ -4381,7 +4381,7 @@ describe("index", () => {
       expect(printed).not.toContain("\u001B[2J");
     });
 
-    it("stops before writing when another process took the lock over", async () => {
+    it("starts no pass when another process took the lock over", async () => {
       process.argv = ["node", "index.js", "sync", "--once"];
       const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
       vi.mocked(acquireSyncLock).mockReturnValueOnce({
@@ -4392,13 +4392,42 @@ describe("index", () => {
           release: vi.fn(),
         },
       });
-      const { writeMarkdown, deleteRecords } = await arrangeSync();
+      const { fetchAllRecords, writeMarkdown, deleteRecords } =
+        await arrangeSync();
 
       await import("#src/index.js");
 
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining("took over the sync lock"),
       );
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+    });
+
+    it("stops before writing when the lock is taken over during the fetch", async () => {
+      process.argv = ["node", "index.js", "sync", "--once"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      // Held when the pass starts, gone by the time it is about to write.
+      const confirmHeld = vi
+        .fn()
+        .mockReturnValueOnce(true)
+        .mockReturnValue(false);
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: true,
+        lock: {
+          path: "/markpost-test-config/sync.lock",
+          confirmHeld,
+          release: vi.fn(),
+        },
+      });
+      const { fetchAllRecords, writeMarkdown, deleteRecords } =
+        await arrangeSync();
+
+      await import("#src/index.js");
+
+      expect(fetchAllRecords).toHaveBeenCalledTimes(1);
       expect(process.exitCode).toBe(1);
       expect(writeMarkdown).not.toHaveBeenCalled();
       expect(deleteRecords).not.toHaveBeenCalled();

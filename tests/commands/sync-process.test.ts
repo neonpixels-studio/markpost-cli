@@ -320,7 +320,7 @@ describe("markpost sync as a real process", () => {
       await sync.waitForOutput(/Finishing the current pass/);
       fetchHold.release();
 
-      expect(await sync.waitForExit()).toBe(0);
+      expect(await sync.waitForExit()).toBe(1);
       expect(sync.output()).toMatch(/Stopped before writing anything/);
       expect(vaultFiles()).toEqual([]);
       expect(server.pending()).toEqual([RECORD.uuid]);
