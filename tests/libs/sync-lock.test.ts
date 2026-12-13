@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -71,6 +72,16 @@ describe("sync lock", () => {
     return result;
   };
 
+  const acquireOrThrow = (environment: SyncLockEnvironment): SyncLock => {
+    const result = acquire(environment);
+
+    if (!result.acquired) {
+      throw new Error("expected the acquisition to succeed");
+    }
+
+    return result.lock;
+  };
+
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), "markpost-sync-lock-"));
     lockPath = join(directory, SYNC_LOCK_FILENAME);
@@ -109,14 +120,10 @@ describe("sync lock", () => {
   });
 
   it("releases the lock so the next process can take it, and release is idempotent", () => {
-    const first = acquire(environmentFor(1111));
+    const first = acquireOrThrow(environmentFor(1111));
 
-    if (!first.acquired) {
-      throw new Error("expected the first acquisition to succeed");
-    }
-
-    first.lock.release();
-    first.lock.release();
+    first.release();
+    first.release();
 
     expect(existsSync(lockPath)).toBe(false);
     expect(acquire(environmentFor(2222)).acquired).toBe(true);
@@ -136,34 +143,29 @@ describe("sync lock", () => {
   });
 
   it("never deletes a lock another process now owns", () => {
-    const result = acquire(environmentFor(1111));
-
-    if (!result.acquired) {
-      throw new Error("expected the acquisition to succeed");
-    }
+    const lock = acquireOrThrow(environmentFor(1111));
 
     writeFileSync(lockPath, lockRecord(2222, "successor-token"));
-    result.lock.release();
+    lock.release();
 
     expect(readFileSync(lockPath, "utf8")).toContain("successor-token");
   });
 
-  it("reports whether it still holds the lock", () => {
-    const result = acquire(environmentFor(1111));
+  it("reports whether it still holds the lock and refreshes it while it does", () => {
+    const lock = acquireOrThrow(environmentFor(1111));
+    ageFile(lockPath, STALE_AFTER_MS + 60_000);
 
-    if (!result.acquired) {
-      throw new Error("expected the acquisition to succeed");
-    }
-
-    expect(result.lock.isHeld()).toBe(true);
+    expect(lock.confirmHeld()).toBe(true);
+    // Confirmed means refreshed: a second sync must not see a stale lock now.
+    expect(acquire(environmentFor(2222)).acquired).toBe(false);
 
     writeFileSync(lockPath, lockRecord(2222, "successor-token"));
 
-    expect(result.lock.isHeld()).toBe(false);
+    expect(lock.confirmHeld()).toBe(false);
 
     rmSync(lockPath);
 
-    expect(result.lock.isHeld()).toBe(false);
+    expect(lock.confirmHeld()).toBe(false);
   });
 
   describe("stale locks", () => {
@@ -200,6 +202,14 @@ describe("sync lock", () => {
       writeFileSync(lockPath, lockRecord(DEAD_PID, "remote", "other-host"));
 
       expect(acquire(environmentFor(3333)).acquired).toBe(false);
+    });
+
+    it("takes over a lock dated far in the future, as after a clock set back", () => {
+      writeFileSync(lockPath, lockRecord(4444));
+      const future = new Date(Date.now() + STALE_AFTER_MS + 60_000);
+      utimesSync(lockPath, future, future);
+
+      expect(acquire(environmentFor(3333)).acquired).toBe(true);
     });
 
     it("waits for a lock file that is still being written, and replaces one abandoned empty", () => {
@@ -258,6 +268,20 @@ describe("sync lock", () => {
       expect(acquire(environmentFor(3333)).acquired).toBe(true);
       expect(existsSync(guardPath)).toBe(false);
     });
+  });
+
+  it("keeps shutting down when the lock file cannot be removed", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const lock = acquireOrThrow(environmentFor(1111));
+    // A directory in place of the lock file makes the removal fail with an
+    // error other than "missing", as EPERM/EBUSY would on Windows.
+    rmSync(lockPath);
+    mkdirSync(lockPath);
+
+    expect(() => lock.release()).not.toThrow();
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining("Could not remove the sync lock"),
+    );
   });
 
   describe("heartbeat", () => {

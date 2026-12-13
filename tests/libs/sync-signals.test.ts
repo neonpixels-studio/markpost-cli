@@ -4,10 +4,12 @@ import { installSyncShutdown, NO_SHUTDOWN } from "#src/libs/sync-signals.js";
 describe("installSyncShutdown", () => {
   const disposers: (() => void)[] = [];
   const originalExitCode = process.exitCode;
-  const originalListeners = (["SIGINT", "SIGTERM"] as const).map((signal) => ({
-    signal,
-    listeners: process.rawListeners(signal),
-  }));
+  const originalListeners = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(
+    (signal) => ({
+      signal,
+      listeners: process.rawListeners(signal),
+    }),
+  );
 
   const install = () => {
     const release = vi.fn();
@@ -106,6 +108,17 @@ describe("installSyncShutdown", () => {
 
     finish();
     await passResult;
+  });
+
+  it("treats a closed terminal (SIGHUP) like Ctrl-C", () => {
+    const { shutdown, exit } = install();
+    const { pass } = openPass();
+    void shutdown.runPass(pass);
+
+    process.emit("SIGHUP", "SIGHUP");
+    process.emit("SIGHUP", "SIGHUP");
+
+    expect(exit).toHaveBeenCalledWith(129);
   });
 
   it("passes the scheduler's decision through when no signal arrived", async () => {

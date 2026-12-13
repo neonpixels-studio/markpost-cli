@@ -329,7 +329,9 @@ function takeSyncLock(): SyncLock | null {
       : "";
     console.error(
       chalk.redBright(
-        `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
+        sanitizeForTerminal(
+          `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
+        ),
       ),
     );
   } catch (error) {
@@ -347,7 +349,7 @@ function takeSyncLock(): SyncLock | null {
 }
 
 function reportLostLock(lock: SyncLock): boolean {
-  if (lock.isHeld()) {
+  if (lock.confirmHeld()) {
     return false;
   }
 
@@ -1215,10 +1217,11 @@ async function runDefaultSync({
   shouldStop?: () => boolean;
 } = {}): Promise<boolean> {
   // The spinner's own SIGINT/SIGTERM handler would exit mid-pass on the first
-  // signal; the sync's shutdown handler decides when to exit instead.
+  // signal; the sync's shutdown handler decides when to exit instead. A dry run
+  // installs no shutdown handler, so it keeps the spinner's cursor cleanup.
   const spinner = yoctoSpinner({
     spinner: cliSpinners.dots,
-    handleSignals: false,
+    handleSignals: dryRun,
   });
 
   // Hoisted to function scope so the outer catch can honor it: a transient

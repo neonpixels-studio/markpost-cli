@@ -26,7 +26,7 @@ vi.mock("#src/libs/sync-lock.js", () => ({
     acquired: true,
     lock: {
       path: "/markpost-test-config/sync.lock",
-      isHeld: () => true,
+      confirmHeld: () => true,
       release: vi.fn(),
     },
   })),
@@ -4331,7 +4331,7 @@ describe("index", () => {
           acquired: true,
           lock: {
             path: "/markpost-test-config/sync.lock",
-            isHeld: () => true,
+            confirmHeld: () => true,
             release,
           },
         });
@@ -4361,6 +4361,26 @@ describe("index", () => {
       expect(fetchAllRecords).not.toHaveBeenCalled();
     });
 
+    it("sanitizes the lock holder's details before printing them", async () => {
+      process.argv = ["node", "index.js", "sync"];
+      const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+      await arrangeSync();
+      vi.mocked(acquireSyncLock).mockReturnValueOnce({
+        acquired: false,
+        path: "/markpost-test-config/sync.lock",
+        holder: { pid: 1, startedAt: "\u001B[2Jcleared" },
+      });
+
+      await import("#src/index.js");
+
+      const printed = vi
+        .mocked(console.error)
+        .mock.calls.map((call) => String(call[0]))
+        .join("\n");
+      expect(printed).toContain("Another sync is running");
+      expect(printed).not.toContain("\u001B[2J");
+    });
+
     it("stops before writing when another process took the lock over", async () => {
       process.argv = ["node", "index.js", "sync", "--once"];
       const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
@@ -4368,7 +4388,7 @@ describe("index", () => {
         acquired: true,
         lock: {
           path: "/markpost-test-config/sync.lock",
-          isHeld: () => false,
+          confirmHeld: () => false,
           release: vi.fn(),
         },
       });
@@ -4383,6 +4403,26 @@ describe("index", () => {
       expect(writeMarkdown).not.toHaveBeenCalled();
       expect(deleteRecords).not.toHaveBeenCalled();
     });
+
+    it.each([
+      [["sync"], false],
+      [["sync", "--dry-run"], true],
+    ])(
+      "leaves signals to the spinner only when no shutdown handler is installed (%j)",
+      async (args, spinnerHandlesSignals) => {
+        process.argv = ["node", "index.js", ...args];
+        const { default: yoctoSpinner } = await import("yocto-spinner");
+        const { buildWritePreview } = await import("#src/libs/markdown.js");
+        await arrangeSync();
+        vi.mocked(buildWritePreview).mockReturnValue([]);
+
+        await import("#src/index.js");
+
+        expect(yoctoSpinner).toHaveBeenCalledWith(
+          expect.objectContaining({ handleSignals: spinnerHandlesSignals }),
+        );
+      },
+    );
 
     it("neither takes nor checks the lock under --dry-run", async () => {
       process.argv = ["node", "index.js", "sync", "--dry-run"];
@@ -4404,7 +4444,7 @@ describe("index", () => {
         acquired: true,
         lock: {
           path: "/markpost-test-config/sync.lock",
-          isHeld: () => true,
+          confirmHeld: () => true,
           release,
         },
       });

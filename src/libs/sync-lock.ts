@@ -50,8 +50,10 @@ export type SyncLock = {
   readonly path: string;
   // False once another process has taken the lock over (this one stopped
   // refreshing it, for example across a long machine sleep). A sync that no
-  // longer holds the lock must not write.
-  isHeld: () => boolean;
+  // longer holds the lock must not write. While it still holds it, this also
+  // refreshes the lock, so a pass that wakes from sleep is not judged stale by
+  // a second sync right after confirming.
+  confirmHeld: () => boolean;
   // Safe to call any number of times, and never removes a lock another process
   // has since taken over.
   release: () => void;
@@ -124,12 +126,18 @@ const readIfPresent = <T>(read: () => T): T | undefined => {
   }
 };
 
+// A lock dated far in the future (a clock set back, or another machine's clock
+// running ahead) would otherwise never age out.
+const isAgedOut = (ageMs: number, limitMs: number): boolean => {
+  return ageMs > limitMs || ageMs < -limitMs;
+};
+
 const isRecordStale = (
   record: LockRecord,
   ageMs: number,
   environment: SyncLockEnvironment,
 ): boolean => {
-  if (ageMs > STALE_AFTER_MS) {
+  if (isAgedOut(ageMs, STALE_AFTER_MS)) {
     return true;
   }
 
@@ -168,7 +176,7 @@ const inspectLock = (
   // the file, or one still about to fill it. Only its age can tell which.
   const stale = record
     ? isRecordStale(record, ageMs, environment)
-    : ageMs > STALE_AFTER_MS;
+    : isAgedOut(ageMs, STALE_AFTER_MS);
 
   return { state: stale ? "stale" : "held", record };
 };
@@ -274,7 +282,7 @@ const discardAbandonedGuard = (
 
   if (
     modifiedMs !== undefined &&
-    environment.now() - modifiedMs > TAKEOVER_STALE_AFTER_MS
+    isAgedOut(environment.now() - modifiedMs, TAKEOVER_STALE_AFTER_MS)
   ) {
     removeIfPresent(guardPath);
   }
@@ -314,13 +322,23 @@ const buildLock = (lockPath: string, token: string): SyncLock => {
     released = true;
     stopHeartbeat();
     process.removeListener("exit", release);
-    removeIfOwnedBy(lockPath, token);
+
+    try {
+      removeIfOwnedBy(lockPath, token);
+    } catch (error) {
+      // Shutdown must go on; a leftover file is taken over once it is stale.
+      console.error(`Could not remove the sync lock: ${String(error)}`);
+    }
   };
 
   // Covers a normal exit and an uncaught error, which skip the caller's cleanup.
   process.once("exit", release);
 
-  return { path: lockPath, isHeld: () => isOwnedBy(lockPath, token), release };
+  return {
+    path: lockPath,
+    confirmHeld: () => refreshIfOwnedBy(lockPath, token),
+    release,
+  };
 };
 
 type AcquireAttempt =

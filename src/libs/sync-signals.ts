@@ -6,16 +6,21 @@
 
 // Conventional shell exit codes for death by signal (128 + signal number).
 const SIGNAL_EXIT_CODES: Record<string, number> = {
+  SIGHUP: 129,
   SIGINT: 130,
   SIGTERM: 143,
   SIGBREAK: 149,
 };
 
-// Windows delivers Ctrl-C and console close as SIGINT/SIGBREAK; it has no
-// SIGTERM, and a process killed by other means gets no handler at all. The
-// lock's stale-takeover covers that case.
+// SIGHUP is a closed terminal or dropped SSH session (Node reports a Windows
+// console close as SIGHUP too); without it the process dies between writing and
+// settling. Windows has no SIGTERM, and Ctrl+Break arrives as SIGBREAK. A
+// process killed any other way gets no handler at all; the lock's
+// stale-takeover covers that case.
 const HANDLED_SIGNALS: NodeJS.Signals[] =
-  process.platform === "win32" ? ["SIGINT", "SIGBREAK"] : ["SIGINT", "SIGTERM"];
+  process.platform === "win32"
+    ? ["SIGINT", "SIGHUP", "SIGBREAK"]
+    : ["SIGINT", "SIGTERM", "SIGHUP"];
 
 // A spinner that was mid-frame leaves the cursor hidden; a pass cut short by a
 // second signal never reaches the spinner's own cleanup.

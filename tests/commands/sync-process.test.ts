@@ -285,7 +285,7 @@ describe("markpost sync as a real process", () => {
   });
 
   describe.skipIf(IS_WINDOWS)("Ctrl-C and SIGTERM", () => {
-    it.each(["SIGINT", "SIGTERM"] as const)(
+    it.each(["SIGINT", "SIGTERM", "SIGHUP"] as const)(
       "%s during a pass settles the written record and then exits, so the next run writes no duplicate",
       async (signal) => {
         server = await startFakeMarkpostServer([RECORD], { autoSync: true });

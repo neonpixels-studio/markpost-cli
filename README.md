@@ -128,7 +128,7 @@ it. A running sync that finds another process has taken its lock (for example
 after the machine slept for longer than 5 minutes) stops before writing anything
 more.
 
-**Stopping with Ctrl-C.** `Ctrl-C` (or `SIGTERM`) while a pass is running does
+**Stopping with Ctrl-C.** `Ctrl-C` (or `SIGTERM`, or closing the terminal) while a pass is running does
 not interrupt it halfway: the pass finishes settling the records it has already
 written (the delete or mark-synced step, so the next run does not write them
 again as `-2` files), starts no new record, and then the process exits instead of
