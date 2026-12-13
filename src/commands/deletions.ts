@@ -30,10 +30,11 @@ export const DELETIONS_USAGE = `Deletions options:
                     server. Without it nothing is changed: the command only reports
                     what it would remove (dry run)
   --forget-unlocated
-                    With --apply (and --since reaching back to the deletion), also drop ledger entries that were written before
-                    the CLI recorded their output directory and whose file is not
-                    in the current one. Without it they are kept, since the file
-                    may sit in another output directory
+                    With --apply (and --since reaching back to the deletion),
+                    also drop ledger entries that were written before the CLI
+                    recorded their output directory and whose file is not in the
+                    current one. Without it they are kept, since the file may sit
+                    in another output directory
   --since <time>    ISO 8601 timestamp to read deletions from. Defaults to the last
                     time --apply completed. Markpost keeps deletions for 30 days; if
                     the window is older (or unknown) the command warns that the vault
@@ -169,7 +170,7 @@ const keptElsewhereNote = (
     return undefined;
   }
 
-  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them.`;
+  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them (markpost only keeps deletions for 30 days).`;
 };
 
 const keptUnlocatedNote = (
@@ -180,7 +181,7 @@ const keptUnlocatedNote = (
     return undefined;
   }
 
-  return `Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated --since ${rerun} to drop them.`;
+  return `Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated --since ${rerun} to drop them (markpost only keeps deletions for 30 days).`;
 };
 
 const printReport = (

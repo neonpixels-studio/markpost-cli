@@ -184,6 +184,48 @@ describe("records deletions", () => {
     expect(printed).toContain("--since <time of the deletion>");
   });
 
+  it("suggests the earliest valid deletion time, or the explicit --since when given", async () => {
+    const { fetchDeletionFeed, planPrune, applyPrune } =
+      await import("#src/libs/deletions.js");
+    const elsewhere = {
+      uuid: "u1",
+      path: "a.md",
+      outcome: "elsewhere" as const,
+      root: "/old",
+    };
+    vi.mocked(fetchDeletionFeed).mockResolvedValue({
+      tombstones: [
+        {
+          recordUuid: "u1",
+          filePath: null,
+          deletedAt: "2026-11-17T05:00:00+00:00",
+        },
+        {
+          recordUuid: "u2",
+          filePath: null,
+          deletedAt: "2026-11-17T01:00:00-05:00",
+        },
+      ],
+      complete: true,
+    });
+    vi.mocked(planPrune).mockReturnValue({
+      items: [elsewhere],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [elsewhere], failures: [] });
+
+    await run("--apply");
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("--since 2026-11-17T05:00:00+00:00"),
+    );
+
+    vi.mocked(console.log).mockClear();
+    await run("--apply", "--since", "2026-11-01T00:00:00Z");
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("--since 2026-11-01T00:00:00Z"),
+    );
+  });
+
   it("passes --forget-unlocated to applyPrune and rejects it without --apply", async () => {
     const { applyPrune } = await import("#src/libs/deletions.js");
 
