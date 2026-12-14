@@ -8,6 +8,7 @@ import {
   LedgerEntry,
   removeLedgerEntries,
 } from "#src/libs/vault-ledger.js";
+import { isSameVaultRoot } from "#src/libs/vault-root.js";
 import {
   RecordDeletion,
   RecordDeletionList,
@@ -124,12 +125,22 @@ export type PruneOutcome =
   | "remove" // tracked, untouched since the CLI wrote it
   | "missing" // tracked, but the file is already gone
   | "modified" // tracked, but edited since the CLI wrote it: left alone
-  | "unsafe"; // tracked, but not a plain file inside the vault: left alone
+  | "unsafe" // tracked, but not a plain file inside the vault: left alone
+  | "elsewhere" // written under another output directory: untouched, stays tracked
+  | "unlocated" // written before the vault was recorded and not found here: stays tracked
+  | "forgotten"; // "unlocated", dropped from the ledger on request
 
 export type PruneItem = {
   uuid: string;
   path: string;
   outcome: PruneOutcome;
+  // The vault an "elsewhere" entry was written under.
+  root?: string;
+};
+
+export type PruneOptions = {
+  // Settle "unlocated" entries instead of keeping them.
+  forgetUnlocated?: boolean;
 };
 
 export type PrunePlan = {
@@ -150,10 +161,16 @@ const resolveOrUndefined = (
   }
 };
 
+// An entry with no recorded root predates this tracking, so a missing file
+// proves nothing: it may sit in the vault it was written to.
 const classifyTrackedFile = (
   vault: string,
   entry: LedgerEntry,
 ): PruneOutcome => {
+  if (entry.root !== undefined && !isSameVaultRoot(entry.root, vault)) {
+    return "elsewhere";
+  }
+
   const absolutePath = resolveOrUndefined(vault, entry.path);
 
   if (!absolutePath) {
@@ -163,7 +180,7 @@ const classifyTrackedFile = (
   const stats = lstatSync(absolutePath, { throwIfNoEntry: false });
 
   if (!stats) {
-    return "missing";
+    return entry.root === undefined ? "unlocated" : "missing";
   }
 
   if (!stats.isFile()) {
@@ -199,10 +216,13 @@ export const planPrune = (
       continue;
     }
 
+    const outcome = classifyTrackedFile(vault, entry);
+
     items.push({
       uuid: recordUuid,
       path: entry.path,
-      outcome: classifyTrackedFile(vault, entry),
+      outcome,
+      ...(outcome === "elsewhere" ? { root: entry.root } : {}),
     });
   }
 
@@ -227,7 +247,15 @@ const removeFile = (vault: string, path: string): PruneOutcome => {
   }
 };
 
-const settleItem = (vault: string, item: PruneItem): PruneOutcome => {
+const settleItem = (
+  vault: string,
+  item: PruneItem,
+  options: PruneOptions,
+): PruneOutcome => {
+  if (item.outcome === "unlocated" && options.forgetUnlocated) {
+    return "forgotten";
+  }
+
   if (item.outcome !== "remove") {
     return item.outcome;
   }
@@ -239,6 +267,8 @@ export type AppliedItem = {
   uuid: string;
   path: string;
   outcome: PruneOutcome | "failed";
+  // The vault an "elsewhere" entry was written under.
+  root?: string;
   // Why the file could not be removed; only set when `outcome` is "failed".
   reason?: string;
 };
@@ -250,28 +280,44 @@ export type PruneResult = {
   ledgerError?: string;
 };
 
-const applyItem = (vault: string, item: PruneItem): AppliedItem => {
+const applyItem = (
+  vault: string,
+  item: PruneItem,
+  options: PruneOptions,
+): AppliedItem => {
   try {
-    return { ...item, outcome: settleItem(vault, item) };
+    return { ...item, outcome: settleItem(vault, item, options) };
   } catch (error) {
     return { ...item, outcome: "failed", reason: messageFromError(error) };
   }
 };
 
-// Every entry that did not fail is settled (removed, already gone, or left for
-// the user and reported once): the baseline moves past its tombstone, so
-// keeping an entry would never surface it again. A failed entry stays in the
-// ledger so the next run tries it again.
+// Entries that stay tracked: a failed removal is retried by the next run, and a
+// file that may belong to another vault (or whose vault was never recorded)
+// must not be forgotten on evidence from this one.
+const STAYS_TRACKED: AppliedItem["outcome"][] = [
+  "failed",
+  "elsewhere",
+  "unlocated",
+];
+
+// Every other entry is settled (removed, already gone, or left for the user
+// and reported once): the baseline moves past its tombstone, so keeping it
+// would never surface it again.
 //
 // Entries are settled one by one and the ledger is updated even when a later
 // file fails, so a partial run never leaves removed files tracked. The result
 // carries every item's real outcome so the caller can report all of them.
-export const applyPrune = (plan: PrunePlan, vault: string): PruneResult => {
-  const items = plan.items.map((item) => applyItem(vault, item));
+export const applyPrune = (
+  plan: PrunePlan,
+  vault: string,
+  options: PruneOptions = {},
+): PruneResult => {
+  const items = plan.items.map((item) => applyItem(vault, item, options));
 
   const failures = items.filter(({ outcome }) => outcome === "failed");
   const settled = items
-    .filter(({ outcome }) => outcome !== "failed")
+    .filter(({ outcome }) => !STAYS_TRACKED.includes(outcome))
     .map(({ uuid }) => uuid);
 
   try {

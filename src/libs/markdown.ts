@@ -2,6 +2,7 @@ import {
   writeFileSync,
   existsSync,
   lstatSync,
+  statSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -869,6 +870,21 @@ const requireOutputDirectory = (): string => {
 
   if (!outputDirectory) {
     throw Error("Output directory is not set!");
+  }
+
+  return outputDirectory;
+};
+
+// For readers of the vault (`records deletions`): an output directory that is
+// gone (an unmounted drive, a renamed folder) must fail loudly, not be
+// recreated empty, or every tracked file would read as already deleted.
+export const requireExistingOutputDirectory = (): string => {
+  const outputDirectory = requireOutputDirectory();
+
+  if (!statSync(outputDirectory, { throwIfNoEntry: false })?.isDirectory()) {
+    throw Error(
+      `Output directory ${outputDirectory} is not an existing directory. Reconnect or restore it, or point the output directory at the vault your notes are in.`,
+    );
   }
 
   return outputDirectory;

@@ -7,7 +7,7 @@ vi.mock("#src/libs/deletions.js", () => ({
   applyPrune: vi.fn(),
 }));
 vi.mock("#src/libs/markdown.js", () => ({
-  ensureOutputDirectory: vi.fn(() => "/vault"),
+  requireExistingOutputDirectory: vi.fn(() => "/vault"),
 }));
 vi.mock("#src/libs/vault-ledger.js", () => ({
   getLastDeletionSync: vi.fn(),
@@ -90,12 +90,153 @@ describe("records deletions", () => {
 
     await run("--apply");
 
-    expect(applyPrune).toHaveBeenCalledWith(planWithOneRemoval, "/vault");
+    expect(applyPrune).toHaveBeenCalledWith(planWithOneRemoval, "/vault", {
+      forgetUnlocated: false,
+    });
     expect(planPrune).toHaveBeenCalledWith(expect.any(Array), "/vault");
     expect(setLastDeletionSync).toHaveBeenCalledWith(ONE_MINUTE_BEFORE_NOW);
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("Removed: inbox/a.md"),
     );
+  });
+
+  it("names the old output directory for an entry written elsewhere, in text and JSON", async () => {
+    const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+    const elsewhere = {
+      uuid: "u1",
+      path: "inbox/a.md",
+      outcome: "elsewhere" as const,
+      root: "/old/vault",
+    };
+    vi.mocked(planPrune).mockReturnValue({
+      items: [elsewhere],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [elsewhere], failures: [] });
+
+    await run("--apply");
+
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("/old/vault"),
+    );
+    expect(console.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("Already gone"),
+    );
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("--since"),
+    );
+
+    vi.mocked(console.log).mockClear();
+    await run("--apply", "--json");
+
+    const document = JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
+    expect(document.files[0]).toMatchObject({
+      outcome: "elsewhere",
+      root: "/old/vault",
+    });
+  });
+
+  it("explains how to drop an entry whose directory was never recorded", async () => {
+    const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+    const unlocated = {
+      uuid: "u1",
+      path: "inbox/a.md",
+      outcome: "unlocated" as const,
+    };
+    vi.mocked(planPrune).mockReturnValue({
+      items: [unlocated],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [unlocated], failures: [] });
+
+    await run("--apply");
+
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringMatching(/--forget-unlocated --since 2026-11-17T00:00:00Z/),
+    );
+  });
+
+  it("never echoes a malformed server timestamp into the suggested command", async () => {
+    const { fetchDeletionFeed, planPrune, applyPrune } =
+      await import("#src/libs/deletions.js");
+    const elsewhere = {
+      uuid: "u1",
+      path: "a.md",
+      outcome: "elsewhere" as const,
+      root: "/old",
+    };
+    vi.mocked(fetchDeletionFeed).mockResolvedValue({
+      tombstones: [
+        { recordUuid: "u1", filePath: null, deletedAt: "\u001b[2Jevil" },
+      ],
+      complete: true,
+    });
+    vi.mocked(planPrune).mockReturnValue({
+      items: [elsewhere],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [elsewhere], failures: [] });
+
+    await run("--apply");
+
+    const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+    expect(printed).not.toContain("evil");
+    expect(printed).toContain("--since <time of the deletion>");
+  });
+
+  it("suggests the earliest valid deletion time, or the explicit --since when given", async () => {
+    const { fetchDeletionFeed, planPrune, applyPrune } =
+      await import("#src/libs/deletions.js");
+    const elsewhere = {
+      uuid: "u1",
+      path: "a.md",
+      outcome: "elsewhere" as const,
+      root: "/old",
+    };
+    vi.mocked(fetchDeletionFeed).mockResolvedValue({
+      tombstones: [
+        {
+          recordUuid: "u1",
+          filePath: null,
+          deletedAt: "2026-11-17T05:00:00+00:00",
+        },
+        {
+          recordUuid: "u2",
+          filePath: null,
+          deletedAt: "2026-11-17T01:00:00-05:00",
+        },
+      ],
+      complete: true,
+    });
+    vi.mocked(planPrune).mockReturnValue({
+      items: [elsewhere],
+      untrackedCount: 0,
+    });
+    vi.mocked(applyPrune).mockReturnValue({ items: [elsewhere], failures: [] });
+
+    await run("--apply");
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("--since 2026-11-17T05:00:00+00:00"),
+    );
+
+    vi.mocked(console.log).mockClear();
+    await run("--apply", "--since", "2026-11-01T00:00:00Z");
+    expect(console.log).toHaveBeenCalledWith(
+      expect.stringContaining("--since 2026-11-01T00:00:00Z"),
+    );
+  });
+
+  it("passes --forget-unlocated to applyPrune and rejects it without --apply", async () => {
+    const { applyPrune } = await import("#src/libs/deletions.js");
+
+    await run("--apply", "--forget-unlocated");
+    expect(applyPrune).toHaveBeenCalledWith(expect.anything(), "/vault", {
+      forgetUnlocated: true,
+    });
+
+    process.exitCode = undefined;
+    await run("--forget-unlocated");
+    expect(process.exitCode).toBe(1);
   });
 
   it("does not move the baseline when --since skips past the stored one", async () => {

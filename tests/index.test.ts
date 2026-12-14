@@ -57,6 +57,7 @@ vi.mock("#src/libs/records.js", async (importOriginal) => ({
 vi.mock("#src/libs/markdown.js", () => ({
   writeMarkdown: vi.fn(),
   ensureOutputDirectory: vi.fn(),
+  requireExistingOutputDirectory: vi.fn(() => "/mock/output"),
   buildWritePreview: vi.fn(),
   // Identity by default: the absolute-to-vault-relative conversion itself is
   // covered in tests/libs/markdown.test.ts; here it only needs to flow the
@@ -64,6 +65,9 @@ vi.mock("#src/libs/markdown.js", () => ({
   toVaultRelativePath: vi.fn((path: string) => path),
 }));
 vi.mock("#src/libs/settings.js", () => ({ fetchSettings: vi.fn() }));
+vi.mock("#src/libs/vault-root.js", () => ({
+  resolveVaultRoot: vi.fn(() => "/resolved/vault"),
+}));
 // The ledger is a conf-backed store under the developer's real config
 // directory; stub its writer so sync tests never touch it.
 vi.mock("#src/libs/vault-ledger.js", () => ({
@@ -3291,8 +3295,46 @@ describe("index", () => {
     await import("#src/index.js");
 
     expect(recordLedgerEntries).toHaveBeenCalledWith({
+      "abc-123": {
+        path: "/mock/output/abc-123.md",
+        contentHash: "hash",
+        root: "/resolved/vault",
+      },
+    });
+  });
+
+  it("still ledgers a file, without a root, when the vault root cannot be resolved", async () => {
+    const { fetchAllRecords, markRecordsSynced } =
+      await import("#src/libs/records.js");
+    const { writeMarkdown } = await import("#src/libs/markdown.js");
+    const { fetchSettings } = await import("#src/libs/settings.js");
+    const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+    const { resolveVaultRoot } = await import("#src/libs/vault-root.js");
+    const { default: yoctoSpinner } = await import("yocto-spinner");
+
+    vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+    vi.mocked(fetchSettings).mockResolvedValue(
+      mockSettings({ autoDelete: false }),
+    );
+    vi.mocked(fetchAllRecords).mockResolvedValue({
+      ok: true,
+      records: [mockRecord],
+      partial: false,
+    });
+    vi.mocked(writeMarkdown).mockImplementation(captureWrittenPaths([]));
+    vi.mocked(markRecordsSynced).mockImplementation(markResultAll(MARK_SYNCED));
+    vi.mocked(resolveVaultRoot).mockImplementationOnce(() => {
+      throw new Error("ENOENT");
+    });
+
+    await import("#src/index.js");
+
+    expect(recordLedgerEntries).toHaveBeenCalledWith({
       "abc-123": { path: "/mock/output/abc-123.md", contentHash: "hash" },
     });
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("Could not resolve the output directory"),
+    );
   });
 
   it("does not ledger a record whose mark-synced failed", async () => {

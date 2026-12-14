@@ -4,10 +4,14 @@ import { getConfigPath } from "#src/libs/config.js";
 
 // What the CLI knows about a note it left in the vault: where it landed
 // (vault-relative, forward slashes) and a hash of the exact bytes written, so a
-// later prune can tell an untouched file from one the user edited.
+// later prune can tell an untouched file from one the user edited. `root` is
+// the resolved vault directory it was written under; entries from before it was
+// recorded have none. An older CLI ignores the extra field and writes it back
+// untouched, because it spreads whole entries when it saves.
 export type LedgerEntry = {
   path: string;
   contentHash: string;
+  root?: string;
 };
 
 type LedgerStore = {

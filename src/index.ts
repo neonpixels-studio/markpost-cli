@@ -18,6 +18,7 @@ import {
 import {
   buildWritePreview,
   ensureOutputDirectory,
+  requireExistingOutputDirectory,
   toVaultRelativePath,
   writeMarkdown,
   WritePreview,
@@ -72,6 +73,7 @@ import {
   recordLedgerEntries,
   removeLedgerEntries,
 } from "#src/libs/vault-ledger.js";
+import { resolveVaultRoot } from "#src/libs/vault-root.js";
 import { hasJsonFlag } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { runSyncWithAutoSchedule } from "#src/libs/scheduler.js";
@@ -868,6 +870,20 @@ function forgetSettledRecords(
   uuids.forEach((uuid) => writtenState.delete(uuid));
 }
 
+// The vault the files were just written under. Without it an entry is still
+// recorded, but `records deletions` can no longer tell which vault it belongs
+// to, so the failure is reported instead of hidden.
+function currentVaultRoot(): string | undefined {
+  try {
+    return resolveVaultRoot(requireExistingOutputDirectory());
+  } catch (error) {
+    warnMessage(
+      `Could not resolve the output directory for \`records deletions\`: ${messageFromError(error)}`,
+    );
+    return undefined;
+  }
+}
+
 // Persists which vault file each mark-synced record landed in (the
 // written-state map is process-memory only), so `markpost records deletions`
 // can later remove exactly the files this CLI wrote. Only mark-synced records
@@ -895,6 +911,14 @@ function rememberSettledFiles(
 
   if (Object.keys(entries).length === 0) {
     return;
+  }
+
+  const root = currentVaultRoot();
+
+  if (root !== undefined) {
+    Object.values(entries).forEach((entry) => {
+      entry.root = root;
+    });
   }
 
   try {

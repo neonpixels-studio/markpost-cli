@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -17,6 +18,7 @@ import {
   ensureOutputDirectory,
   MAX_COLLISION_SUFFIX,
   readMarkdown,
+  requireExistingOutputDirectory,
   toVaultRelativePath,
   writeMarkdown,
 } from "#src/libs/markdown.js";
@@ -98,6 +100,7 @@ const mockWriteFileSyncRejectingExistingPaths = (
 vi.mock("node:fs", () => ({
   existsSync: vi.fn(),
   lstatSync: vi.fn(),
+  statSync: vi.fn(),
   mkdirSync: vi.fn(),
   writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
@@ -2101,6 +2104,45 @@ describe("ensureOutputDirectory", () => {
     vi.mocked(existsSync).mockReturnValue(true);
     ensureOutputDirectory();
     expect(mkdirSync).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("requireExistingOutputDirectory", () => {
+  beforeEach(() => {
+    process.env.OUTPUT_DIRECTORY = outputDirectory;
+    vi.mocked(config.get).mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    delete process.env.OUTPUT_DIRECTORY;
+    vi.clearAllMocks();
+  });
+
+  it("fails loudly instead of creating a missing directory", () => {
+    vi.mocked(statSync).mockReturnValue(undefined);
+
+    expect(() => requireExistingOutputDirectory()).toThrow(
+      "not an existing directory",
+    );
+    expect(mkdirSync).not.toHaveBeenCalled();
+  });
+
+  it("rejects a regular file in place of the directory", () => {
+    vi.mocked(statSync).mockReturnValue({
+      isDirectory: () => false,
+    } as ReturnType<typeof statSync>);
+
+    expect(() => requireExistingOutputDirectory()).toThrow(
+      "not an existing directory",
+    );
+  });
+
+  it("returns an existing directory", () => {
+    vi.mocked(statSync).mockReturnValue({
+      isDirectory: () => true,
+    } as ReturnType<typeof statSync>);
+
+    expect(requireExistingOutputDirectory()).toBe(outputDirectory);
   });
 });
 

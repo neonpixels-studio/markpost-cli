@@ -1,5 +1,6 @@
 import {
   existsSync,
+  realpathSync,
   unlinkSync,
   mkdirSync,
   mkdtempSync,
@@ -209,6 +210,12 @@ describe("planPrune / applyPrune", () => {
   const entryFor = (path: string, content: string) => ({
     path,
     contentHash: hashContent(content),
+    root: realpathSync.native(vault),
+  });
+
+  const legacyEntryFor = (path: string, content: string) => ({
+    path,
+    contentHash: hashContent(content),
   });
 
   const tombstones = (...uuids: string[]) =>
@@ -278,6 +285,108 @@ describe("planPrune / applyPrune", () => {
 
     expect(plan.items[0].outcome).toBe("missing");
     expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+  });
+
+  describe("vault root", () => {
+    it("reports an entry written under another output directory without touching either vault", () => {
+      writeNote("inbox/a.md", "alpha");
+      const otherVault = mkdtempSync(join(tmpdir(), "markpost-cli-prune-old-"));
+      mkdirSync(join(otherVault, "inbox"));
+      writeFileSync(join(otherVault, "inbox/a.md"), "alpha");
+      const entries = {
+        [UUID_A]: { ...entryFor("inbox/a.md", "alpha"), root: otherVault },
+      };
+
+      const plan = planPrune(tombstones(UUID_A), vault, entries);
+      const result = applyPrune(plan, vault);
+
+      expect(plan.items[0]).toMatchObject({
+        outcome: "elsewhere",
+        root: otherVault,
+      });
+      expect(result.items[0].outcome).toBe("elsewhere");
+      expect(removeLedgerEntries).toHaveBeenCalledWith([]);
+      expect(existsSync(join(vault, "inbox/a.md"))).toBe(true);
+      expect(existsSync(join(otherVault, "inbox/a.md"))).toBe(true);
+      rmSync(otherVault, { recursive: true, force: true });
+    });
+
+    it("does not call a file in an unreachable root already gone", () => {
+      const entries = {
+        [UUID_A]: {
+          ...entryFor("a.md", "alpha"),
+          root: join(outside, "unmounted-drive"),
+        },
+      };
+
+      const plan = planPrune(tombstones(UUID_A), vault, entries);
+
+      expect(plan.items[0].outcome).toBe("elsewhere");
+    });
+
+    it("works again once the output directory is switched back", () => {
+      writeNote("a.md", "alpha");
+      const otherVault = mkdtempSync(join(tmpdir(), "markpost-cli-prune-new-"));
+      const entries = { [UUID_A]: entryFor("a.md", "alpha") };
+
+      const whileAway = planPrune(tombstones(UUID_A), otherVault, entries);
+      const afterReturn = planPrune(tombstones(UUID_A), vault, entries);
+
+      expect(whileAway.items[0].outcome).toBe("elsewhere");
+      expect(afterReturn.items[0].outcome).toBe("remove");
+      rmSync(otherVault, { recursive: true, force: true });
+    });
+
+    it("treats a symlinked or slash-suffixed spelling of the same vault as the same vault", () => {
+      writeNote("a.md", "alpha");
+      const link = join(outside, "vault-link");
+      symlinkSync(vault, link);
+      const entries = { [UUID_A]: entryFor("a.md", "alpha") };
+
+      expect(
+        planPrune(tombstones(UUID_A), link, entries).items[0].outcome,
+      ).toBe("remove");
+      expect(
+        planPrune(tombstones(UUID_A), `${vault}/`, entries).items[0].outcome,
+      ).toBe("remove");
+      expect(
+        planPrune(tombstones(UUID_A), vault, {
+          [UUID_A]: { ...entries[UUID_A], root: `${link}/` },
+        }).items[0].outcome,
+      ).toBe("remove");
+    });
+
+    it("still finds a file when an entry has no root", () => {
+      writeNote("a.md", "alpha");
+      const entries = { [UUID_A]: legacyEntryFor("a.md", "alpha") };
+
+      const plan = planPrune(tombstones(UUID_A), vault, entries);
+      applyPrune(plan, vault);
+
+      expect(plan.items[0].outcome).toBe("remove");
+      expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+    });
+
+    it("keeps a rootless entry whose file is not found", () => {
+      const entries = { [UUID_A]: legacyEntryFor("gone.md", "x") };
+
+      const plan = planPrune(tombstones(UUID_A), vault, entries);
+      const result = applyPrune(plan, vault);
+
+      expect(plan.items[0].outcome).toBe("unlocated");
+      expect(result.items[0].outcome).toBe("unlocated");
+      expect(removeLedgerEntries).toHaveBeenCalledWith([]);
+    });
+
+    it("drops a rootless, unfound entry only when asked to forget it", () => {
+      const entries = { [UUID_A]: legacyEntryFor("gone.md", "x") };
+
+      const plan = planPrune(tombstones(UUID_A), vault, entries);
+      const result = applyPrune(plan, vault, { forgetUnlocated: true });
+
+      expect(result.items[0].outcome).toBe("forgotten");
+      expect(removeLedgerEntries).toHaveBeenCalledWith([UUID_A]);
+    });
   });
 
   it("refuses a ledger path that escapes the vault", () => {
