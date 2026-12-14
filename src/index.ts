@@ -63,7 +63,8 @@ import packageJson from "../package.json" with { type: "json" };
 import yoctoSpinner from "yocto-spinner";
 import cliSpinners from "cli-spinners";
 import chalk from "chalk";
-import { checkConfig } from "#src/libs/config.js";
+import { dirname } from "node:path";
+import { checkConfig, getConfigPath } from "#src/libs/config.js";
 import { AUTH_FAILURE_NOTICE, hasSeenAuthFailure } from "#src/libs/alpha.js";
 import { warnMessage, messageFromError } from "#src/libs/errors.js";
 import {
@@ -74,6 +75,12 @@ import {
 import { hasJsonFlag } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { runSyncWithAutoSchedule } from "#src/libs/scheduler.js";
+import { acquireSyncLock, SyncLock } from "#src/libs/sync-lock.js";
+import {
+  installSyncShutdown,
+  NO_SHUTDOWN,
+  SyncShutdown,
+} from "#src/libs/sync-signals.js";
 import { Record } from "#src/types/records.types.js";
 import {
   ConflictStrategy,
@@ -272,10 +279,120 @@ async function runSyncCommand(args: string[]): Promise<void> {
     return;
   }
 
+  // A dry run writes and deletes nothing, so it neither takes the lock nor is
+  // blocked by it, and leaves Ctrl-C to its default behavior.
+  if (dryRun) {
+    await runSyncPasses({ dryRun, once, shutdown: NO_SHUTDOWN });
+    return;
+  }
+
+  const lock = takeSyncLock();
+
+  if (!lock) {
+    return;
+  }
+
+  const signals = installSyncShutdown({ release: lock.release });
+  // A sync that lost its lock (another process took it over after this one
+  // stalled) must stop rather than write alongside the new owner.
+  const shutdown: SyncShutdown = {
+    ...signals,
+    shouldStop: () => signals.shouldStop() || reportLostLock(lock),
+  };
+
+  try {
+    await runSyncPasses({ dryRun, once, shutdown });
+  } finally {
+    // With autoSync on, the scheduler's timer re-enters the sync after this
+    // returns. Keep the lock and handlers for that loop: both go at process
+    // exit (the lock releases itself on `exit`, and a signal releases it too).
+    if (!shutdown.expectsAnotherPass()) {
+      shutdown.dispose();
+      lock.release();
+    }
+  }
+}
+
+function printLockError(message: string): void {
+  console.error(chalk.redBright(sanitizeForTerminal(message)));
+}
+
+// The lock, or `null` after reporting why this sync must not run: another sync
+// holds it, or the config directory cannot be written.
+function takeSyncLock(): SyncLock | null {
+  try {
+    const result = acquireSyncLock(dirname(getConfigPath()));
+
+    if (result.acquired) {
+      return result.lock;
+    }
+
+    const { holder } = result;
+    const holderDetail = holder
+      ? ` (process ${holder.pid}, started ${holder.startedAt})`
+      : "";
+    printLockError(
+      `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
+    );
+  } catch (error) {
+    printLockError(
+      `Could not take the sync lock: ${extractErrorMessage(error)}`,
+    );
+  }
+
+  process.exitCode = 1;
+  return null;
+}
+
+function reportLostLock(lock: SyncLock): boolean {
+  try {
+    if (lock.confirmHeld()) {
+      return false;
+    }
+
+    printLockError(
+      "Another process took over the sync lock. Stopping so two syncs never write at once.",
+    );
+  } catch (error) {
+    // Cannot prove the lock is ours, so stop rather than let the error escape
+    // the pass and end an autoSync loop with a raw stack.
+    printLockError(
+      `Could not confirm the sync lock: ${extractErrorMessage(error)}`,
+    );
+  }
+
+  process.exitCode = 1;
+  return true;
+}
+
+async function runSyncPasses({
+  dryRun,
+  once,
+  shutdown,
+}: {
+  dryRun: boolean;
+  once: boolean;
+  shutdown: SyncShutdown;
+}): Promise<void> {
+  const runPass = (passOptions: { once?: boolean }) =>
+    shutdown.runPass(async () => {
+      // No pass starts after a stop request or a lost lock, even one that
+      // would find nothing to fetch and so never reach the pre-write check.
+      if (shutdown.shouldStop()) {
+        return false;
+      }
+
+      return runDefaultSync({
+        dryRun,
+        ...passOptions,
+        shouldStop: shutdown.shouldStop,
+      });
+    });
+
   // `--once` skips the scheduler entirely: one pass, and the exit code is the
   // pass's own (set by runDefaultSync), same as a single pass without autoSync.
   if (once) {
-    await runDefaultSync({ dryRun, once });
+    await runPass({ once });
     return;
   }
 
@@ -283,7 +400,7 @@ async function runSyncCommand(args: string[]): Promise<void> {
   // single, non-repeating run returns after one pass. A dry run always reports
   // back `false` (see runDefaultSync), so it previews once and never
   // self-schedules — a preview loop would be noise, not a sync.
-  await runSyncWithAutoSchedule(() => runDefaultSync({ dryRun }));
+  await runSyncWithAutoSchedule(() => runPass({}));
 }
 
 // Aggregate each command's own USAGE string rather than maintaining a second,
@@ -1102,8 +1219,19 @@ function reportDryRunPlan(
 async function runDefaultSync({
   dryRun = false,
   once = false,
-}: { dryRun?: boolean; once?: boolean } = {}): Promise<boolean> {
-  const spinner = yoctoSpinner({ spinner: cliSpinners.dots });
+  shouldStop = () => false,
+}: {
+  dryRun?: boolean;
+  once?: boolean;
+  shouldStop?: () => boolean;
+} = {}): Promise<boolean> {
+  // The spinner's own SIGINT/SIGTERM handler would exit mid-pass on the first
+  // signal; the sync's shutdown handler decides when to exit instead. A dry run
+  // installs no shutdown handler, so it keeps the spinner's cursor cleanup.
+  const spinner = yoctoSpinner({
+    spinner: cliSpinners.dots,
+    handleSignals: dryRun,
+  });
 
   // Hoisted to function scope so the outer catch can honor it: a transient
   // systemic failure (rate-limit/5xx) should let an autoSync daemon retry next
@@ -1247,6 +1375,19 @@ async function runDefaultSync({
         settingsResult.ok,
       );
       reportIncompleteSync(recordsResult.partial);
+      return false;
+    }
+
+    // A Ctrl-C/SIGTERM that arrived while fetching stops here, before any
+    // record is written. Past this point the pass runs to its settle step.
+    if (shouldStop()) {
+      console.log(
+        chalk.yellow(
+          "Stopped before writing anything — the records stay pending on the server.",
+        ),
+      );
+      // Incomplete, so a `sync --once && next-step` chain must not carry on.
+      process.exitCode = 1;
       return false;
     }
 
