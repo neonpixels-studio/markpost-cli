@@ -182,7 +182,7 @@ const resolveTokenValue = async (
   }
 
   if (value !== undefined) {
-    return value.trim();
+    return assertSingleValue(value.trim());
   }
 
   if (!isInteractiveTerminal()) {

@@ -412,6 +412,29 @@ describe("runConfigCommand", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("rejects an argument token with inner whitespace without echoing it", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken", "abc def"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(printedText()).toContain("single token");
+      expect(printedText()).not.toContain("abc def");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the usage error when stdout is a terminal but stdin is piped", async () => {
+      setTerminal(true);
+      process.stdin.isTTY = false;
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
     it("keeps the usage error when only stdout is piped", async () => {
       setTerminal(true);
       process.stdout.isTTY = false;
