@@ -218,8 +218,8 @@ To keep the token out of your shell history and the process list, don't pass it
 as an argument. Either leave the value out on a terminal (`markpost config set
 apiToken` prompts with masked input), or pipe it in with `-` (`pbpaste |
 markpost config set apiToken -`; the trailing newline is trimmed and empty
-input is an error). With the value left out and stdin not a terminal, the
-command fails with a usage error. The token is never echoed back in full.
+input is an error). With the value left out and no interactive terminal (stdin or stdout
+piped), the command fails with a usage error. The token is never echoed back in full.
 
 Passing the token as an argument puts it in your shell history. A leading
 space (with `HISTCONTROL=ignorespace`, or `setopt HIST_IGNORE_SPACE` in zsh)

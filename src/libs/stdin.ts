@@ -29,6 +29,9 @@ const EMPTY_ERROR = "Stdin was empty; there is no note to push.";
 const SECRET_TTY_ERROR =
   "Nothing piped to stdin. Pipe the value in (e.g. `pbpaste | markpost config set apiToken -`).";
 const SECRET_EMPTY_ERROR = "Stdin was empty.";
+const SECRET_INVALID_ERROR =
+  "Stdin must hold a single value with no spaces or line breaks.";
+const WHITESPACE_OR_CONTROL_PATTERN = /[\s\p{Cc}]/u;
 
 export interface ReadableInput {
   isTTY?: boolean;
@@ -158,6 +161,10 @@ export const readStdinSecret = async (
 
   if (!secret) {
     throw new StdinInputError(SECRET_EMPTY_ERROR);
+  }
+
+  if (WHITESPACE_OR_CONTROL_PATTERN.test(secret)) {
+    throw new StdinInputError(SECRET_INVALID_ERROR);
   }
 
   return secret;

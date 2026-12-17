@@ -103,4 +103,13 @@ describe("readStdinSecret", () => {
       /^Stdin was empty\.$/,
     );
   });
+
+  it.each(["abc\ndef\n", "abc def", "abc\u0000def"])(
+    "rejects a value with inner whitespace or control characters (%j) without echoing it",
+    async (input) => {
+      await expect(readStdinSecret(async () => input)).rejects.toThrow(
+        /^Stdin must hold a single value with no spaces or line breaks\.$/,
+      );
+    },
+  );
 });
