@@ -396,6 +396,32 @@ describe("runConfigCommand", () => {
 
       expect(mockSetConfigValue).not.toHaveBeenCalled();
       expect(console.error).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("rejects a prompted token with inner whitespace without echoing it", async () => {
+      setTerminal(true);
+      mockPassword.mockResolvedValue("abc def");
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(printedText()).toContain("single token");
+      expect(printedText()).not.toContain("abc def");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the usage error when only stdout is piped", async () => {
+      setTerminal(true);
+      process.stdout.isTTY = false;
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
     });
 
     it("keeps the usage error when the value is omitted and stdin is not a terminal", async () => {

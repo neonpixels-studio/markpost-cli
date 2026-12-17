@@ -10,7 +10,11 @@ import {
 } from "#src/libs/config.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import { hasJsonFlag, printJson, withoutJsonFlag } from "#src/libs/output.js";
-import { readStdinSecret, STDIN_ARGUMENT } from "#src/libs/stdin.js";
+import {
+  assertSingleValue,
+  readStdinSecret,
+  STDIN_ARGUMENT,
+} from "#src/libs/stdin.js";
 import type { ReadInput } from "#src/libs/stdin.js";
 import { isInteractiveTerminal, isPromptAbort } from "#src/libs/terminal.js";
 import { failWithSubcommandUsage, failWithUsage } from "#src/libs/usage.js";
@@ -163,7 +167,7 @@ const promptForToken = async (): Promise<string> => {
   // Masked so the token never lands in terminal scrollback or a capture.
   const token = await password({ message: TOKEN_PROMPT_MESSAGE, mask: true });
 
-  return token.trim();
+  return assertSingleValue(token.trim());
 };
 
 // The token's value for `set apiToken`: `-` reads stdin, an omitted value

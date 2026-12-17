@@ -30,8 +30,8 @@ const SECRET_TTY_ERROR =
   "Nothing piped to stdin. Pipe the value in (e.g. `pbpaste | markpost config set apiToken -`).";
 const SECRET_EMPTY_ERROR = "Stdin was empty.";
 const SECRET_INVALID_ERROR =
-  "Stdin must hold a single value with no spaces, line breaks, or control characters.";
-const WHITESPACE_OR_CONTROL_PATTERN = /[\s\p{Cc}]/u;
+  "The value must be a single token with no spaces, line breaks, or control characters.";
+const WHITESPACE_OR_CONTROL_PATTERN = /[\s\p{Cc}\p{Cf}]/u;
 
 export interface ReadableInput {
   isTTY?: boolean;
@@ -163,6 +163,12 @@ export const readStdinSecret = async (
     throw new StdinInputError(SECRET_EMPTY_ERROR);
   }
 
+  return assertSingleValue(secret);
+};
+
+// Throws a fixed-text error (never the value) when a secret holds whitespace or
+// invisible characters, which would only fail later as an opaque auth error.
+export const assertSingleValue = (secret: string): string => {
   if (WHITESPACE_OR_CONTROL_PATTERN.test(secret)) {
     throw new StdinInputError(SECRET_INVALID_ERROR);
   }
