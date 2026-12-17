@@ -4,7 +4,7 @@ import { failWithUsage } from "#src/libs/usage.js";
 
 export const USAGE = `Usage: markpost doctor
 
-  Check the stored API token, BASE_URL, API reachability and the output
+  Check the stored API token, MARKPOST_BASE_URL, API reachability and the output
   directory, printing one pass/fail line per check. Exits non-zero if any
   check fails. Makes no changes and never prints the token.`;
 

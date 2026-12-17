@@ -19,6 +19,7 @@ import {
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import slugify from "@sindresorhus/slugify";
+import { readEnvSetting } from "#src/libs/env.js";
 import { config } from "#src/libs/config.js";
 import { warnMessage } from "#src/libs/errors.js";
 import { expandHomeDirectory } from "#src/libs/paths.js";
@@ -114,7 +115,8 @@ export const hashContent = (content: string): string => {
 // requireOutputDirectory go through — so every writer sees the real path.
 const getOutputDirectory = () => {
   const configured =
-    process.env.OUTPUT_DIRECTORY ?? (config.get("outputDirectory") as string);
+    readEnvSetting("outputDirectory")?.value ??
+    (config.get("outputDirectory") as string);
 
   if (!configured) {
     return configured;

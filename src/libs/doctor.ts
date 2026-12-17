@@ -9,6 +9,7 @@ import {
   assertSafeBaseUrl,
   getConfiguredBaseUrl,
 } from "#src/libs/api.js";
+import { readEnvSetting, type EnvSetting } from "#src/libs/env.js";
 import { getConfigValue } from "#src/libs/config.js";
 import { messageFromError } from "#src/libs/errors.js";
 import { expandHomeDirectory } from "#src/libs/paths.js";
@@ -55,7 +56,10 @@ const fail = (name: string, detail: string): CheckResult => ({
 });
 
 const getConfiguredOutputDirectory = (): string | undefined => {
-  return process.env.OUTPUT_DIRECTORY ?? getConfigValue("outputDirectory");
+  return (
+    readEnvSetting("outputDirectory")?.value ??
+    getConfigValue("outputDirectory")
+  );
 };
 
 // Presence only, never the values: the token must not reach the output.
@@ -71,7 +75,7 @@ export const checkConfigPresent = (
   if (missing.length > 0) {
     return fail(
       CHECK_CONFIG,
-      `missing ${missing.join(", ")} (run \`markpost config set <key> <value>\` or set API_TOKEN / OUTPUT_DIRECTORY)`,
+      `missing ${missing.join(", ")} (run \`markpost config set <key> <value>\` or set MARKPOST_API_TOKEN / MARKPOST_OUTPUT_DIRECTORY)`,
     );
   }
 
@@ -232,8 +236,8 @@ const runNetworkChecks = async (
 ): Promise<CheckResult[]> => {
   if (!baseUrlResult.ok) {
     return [
-      skipped(CHECK_REACHABLE, "BASE_URL is invalid"),
-      skipped(CHECK_TOKEN, "BASE_URL is invalid"),
+      skipped(CHECK_REACHABLE, "base URL is invalid"),
+      skipped(CHECK_TOKEN, "base URL is invalid"),
     ];
   }
 
@@ -246,16 +250,59 @@ const runNetworkChecks = async (
   return [reachableResult, await checkTokenAccepted(apiToken)];
 };
 
+const SOURCE_STORED_CONFIG = "stored config";
+const SOURCE_DEFAULT = "default";
+
+// Names the variable that supplied a value, never the value itself.
+const describeSource = (setting: EnvSetting, fallback: string): string => {
+  return readEnvSetting(setting)?.variable ?? fallback;
+};
+
+const annotateSource = (result: CheckResult, suffix: string): CheckResult => ({
+  ...result,
+  detail: `${result.detail} (${suffix})`,
+});
+
+// Only describe a stored-config source when a stored value really exists.
+const describeOutputDirectorySource = (): string | undefined => {
+  const fallback = getConfigValue("outputDirectory")
+    ? SOURCE_STORED_CONFIG
+    : undefined;
+
+  return readEnvSetting("outputDirectory")?.variable ?? fallback;
+};
+
+const annotateSources = (results: CheckResult[]): CheckResult[] => {
+  const outputDirectorySource = describeOutputDirectorySource();
+  const suffixes: Record<string, string | undefined> = {
+    [CHECK_BASE_URL]: `from ${describeSource("baseUrl", SOURCE_DEFAULT)}`,
+    [CHECK_OUTPUT_DIRECTORY]: outputDirectorySource
+      ? `from ${outputDirectorySource}`
+      : undefined,
+    [CHECK_CONFIG]: `apiToken from ${describeSource("apiToken", SOURCE_STORED_CONFIG)}, outputDirectory from ${outputDirectorySource ?? SOURCE_STORED_CONFIG}`,
+  };
+
+  return results.map((result) => {
+    const suffix = suffixes[result.name];
+
+    if (!suffix || (result.name === CHECK_CONFIG && !result.ok)) {
+      return result;
+    }
+
+    return annotateSource(result, suffix);
+  });
+};
+
 export const runDoctorChecks = async (): Promise<CheckResult[]> => {
   const apiToken = getApiToken();
   const outputDirectory = getConfiguredOutputDirectory();
   const baseUrl = getConfiguredBaseUrl();
   const baseUrlResult = checkBaseUrl(baseUrl);
 
-  return [
+  return annotateSources([
     checkConfigPresent(apiToken, outputDirectory),
     baseUrlResult,
     ...(await runNetworkChecks(baseUrlResult, baseUrl, apiToken)),
     await checkOutputDirectory(outputDirectory),
-  ];
+  ]);
 };

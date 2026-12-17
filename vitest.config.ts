@@ -8,7 +8,10 @@ export default mergeConfig(
     test: {
       globals: true,
       include: ["tests/**/*.{test,spec}.{ts,js}"],
-      setupFiles: ["tests/setup/isolate-git-env.ts"],
+      setupFiles: [
+        "tests/setup/isolate-git-env.ts",
+        "tests/setup/isolate-markpost-env.ts",
+      ],
     },
     resolve: {
       alias: {

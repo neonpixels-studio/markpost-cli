@@ -128,6 +128,20 @@ describe("getApiToken", () => {
     expect(getApiToken()).toBe("test-token");
   });
 
+  it("prefers MARKPOST_API_TOKEN over API_TOKEN and stored config", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    process.env.MARKPOST_API_TOKEN = "preferred-token";
+    process.env.API_TOKEN = "test-token";
+    const { getConfigValue } = await import("#src/libs/config.js");
+    vi.mocked(getConfigValue).mockReturnValue("stored-token");
+
+    try {
+      expect(getApiToken()).toBe("preferred-token");
+    } finally {
+      delete process.env.MARKPOST_API_TOKEN;
+    }
+  });
+
   it("returns undefined when neither API_TOKEN nor the stored config value is set", async () => {
     delete process.env.API_TOKEN;
     const { getConfigValue } = await import("#src/libs/config.js");
