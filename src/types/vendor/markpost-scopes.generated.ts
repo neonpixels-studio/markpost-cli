@@ -22,7 +22,6 @@ export const SCOPE_NAMES = [
   "settings:write",
   "billing:read",
   "billing:write",
-  "account:write",
   "feedback:write",
 ] as const;
 
