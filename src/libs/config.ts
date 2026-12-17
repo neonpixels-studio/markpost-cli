@@ -8,6 +8,7 @@ import {
   JSON_ERROR_CONFIG_REQUIRED,
   printJsonError,
 } from "#src/libs/output.js";
+import { ENV_NAMES, readEnvSetting, type EnvSetting } from "#src/libs/env.js";
 import { FIRST_RUN_NOTICE, withWaitlistSentence } from "#src/libs/alpha.js";
 
 const schema = {
@@ -85,19 +86,19 @@ export const getConfigPath = (): string => {
 // check-env-then-prompt flow per key.
 type ConfigField = {
   key: ConfigKey;
-  envVar: string;
+  setting: EnvSetting;
   promptMessage: string;
 };
 
 const API_TOKEN_FIELD: ConfigField = {
   key: "apiToken",
-  envVar: "API_TOKEN",
+  setting: "apiToken",
   promptMessage: "Sync API Token",
 };
 
 const OUTPUT_DIRECTORY_FIELD: ConfigField = {
   key: "outputDirectory",
-  envVar: "OUTPUT_DIRECTORY",
+  setting: "outputDirectory",
   promptMessage: "Output Directory",
 };
 
@@ -120,7 +121,7 @@ const REQUIRED_CONFIG_FIELDS: readonly ConfigField[] = [
 // the repo-wide `process.exitCode = 1` convention (see errors.ts, usage.ts).
 const failConfigRequiredAsJson = (field: ConfigField): void => {
   process.exitCode = 1;
-  const message = `${field.key} is not configured. In --json mode the CLI will not prompt; set the ${field.envVar} environment variable or run \`markpost config set ${field.key} <value>\` before retrying.`;
+  const message = `${field.key} is not configured. In --json mode the CLI will not prompt; set the ${ENV_NAMES[field.setting].preferred} environment variable or run \`markpost config set ${field.key} <value>\` before retrying.`;
   printJsonError(
     JSON_ERROR_CONFIG_REQUIRED,
     field === API_TOKEN_FIELD ? withWaitlistSentence(message) : message,
@@ -141,7 +142,7 @@ const ensureConfigValue = async (
     return true;
   }
 
-  const fromEnv = process.env[field.envVar];
+  const fromEnv = readEnvSetting(field.setting)?.value;
 
   if (fromEnv) {
     setConfigValue(field.key, fromEnv);
