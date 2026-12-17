@@ -358,6 +358,18 @@ describe("runConfigCommand", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("reports an stdin read failure and stores nothing", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken", "-"], async () => {
+        throw new Error("EIO: read failed");
+      });
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith("EIO: read failed");
+      expect(process.exitCode).toBe(1);
+    });
+
     it("prompts with hidden input when the value is omitted on a terminal", async () => {
       setTerminal(true);
       mockPassword.mockResolvedValue(`  ${LONG_TOKEN}  `);

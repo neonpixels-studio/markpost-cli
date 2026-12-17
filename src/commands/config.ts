@@ -8,7 +8,7 @@ import {
   isConfigKey,
   setConfigValue,
 } from "#src/libs/config.js";
-import { failWithMessage } from "#src/libs/errors.js";
+import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import { hasJsonFlag, printJson, withoutJsonFlag } from "#src/libs/output.js";
 import {
   readStdinSecret,
@@ -220,9 +220,11 @@ const tryResolveSetValue = async (
   try {
     return await resolveSetValue(key, value, readInput);
   } catch (error) {
-    if (!isPromptAbort(error)) {
-      failWithMessage(error instanceof Error ? error.message : String(error));
+    if (isPromptAbort(error)) {
+      return null;
     }
+
+    failWithMessage(messageFromError(error));
     return null;
   }
 };
@@ -234,7 +236,7 @@ const storeConfigValue = (key: ConfigKey, value: string): void => {
   try {
     setConfigValue(key, value);
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
+    const detail = messageFromError(error);
     console.error(chalk.redBright(`Could not save ${key}: ${detail}`));
     process.exitCode = 1;
     return;
