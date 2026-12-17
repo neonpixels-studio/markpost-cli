@@ -28,9 +28,8 @@ export const USAGE = `Usage: markpost config <get|set|path> [key] [value] [--jso
 
 // apiToken is a secret, so it's never printed in full. outputDirectory is a
 // plain path and shown as-is.
-const SENSITIVE_KEYS = new Set<ConfigKey>(["apiToken"]);
-
 const API_TOKEN_KEY: ConfigKey = "apiToken";
+const SENSITIVE_KEYS = new Set<ConfigKey>([API_TOKEN_KEY]);
 const TOKEN_PROMPT_MESSAGE = "API token";
 const EMPTY_VALUE_MESSAGE = "Both a key and a non-empty value are required.";
 const EMPTY_PROMPT_MESSAGE = "API token cannot be empty.";
