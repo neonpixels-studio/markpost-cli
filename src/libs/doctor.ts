@@ -9,6 +9,7 @@ import {
   assertSafeBaseUrl,
   getConfiguredBaseUrl,
 } from "#src/libs/api.js";
+import { readEnvSetting, type EnvSetting } from "#src/libs/env.js";
 import { getConfigValue } from "#src/libs/config.js";
 import { messageFromError } from "#src/libs/errors.js";
 import { expandHomeDirectory } from "#src/libs/paths.js";
@@ -55,7 +56,10 @@ const fail = (name: string, detail: string): CheckResult => ({
 });
 
 const getConfiguredOutputDirectory = (): string | undefined => {
-  return process.env.OUTPUT_DIRECTORY ?? getConfigValue("outputDirectory");
+  return (
+    readEnvSetting("outputDirectory")?.value ??
+    getConfigValue("outputDirectory")
+  );
 };
 
 // Presence only, never the values: the token must not reach the output.
@@ -71,7 +75,7 @@ export const checkConfigPresent = (
   if (missing.length > 0) {
     return fail(
       CHECK_CONFIG,
-      `missing ${missing.join(", ")} (run \`markpost config set <key> <value>\` or set API_TOKEN / OUTPUT_DIRECTORY)`,
+      `missing ${missing.join(", ")} (run \`markpost config set <key> <value>\` or set MARKPOST_API_TOKEN / MARKPOST_OUTPUT_DIRECTORY)`,
     );
   }
 
@@ -246,16 +250,46 @@ const runNetworkChecks = async (
   return [reachableResult, await checkTokenAccepted(apiToken)];
 };
 
+const SOURCE_STORED_CONFIG = "stored config";
+const SOURCE_DEFAULT = "default";
+
+// Names the variable that supplied a value, never the value itself.
+const describeSource = (setting: EnvSetting, fallback: string): string => {
+  return readEnvSetting(setting)?.variable ?? fallback;
+};
+
+const annotateSource = (result: CheckResult, source: string): CheckResult => ({
+  ...result,
+  detail: `${result.detail} (from ${source})`,
+});
+
+const annotateSources = (results: CheckResult[]): CheckResult[] => {
+  const sources: Record<string, string> = {
+    [CHECK_BASE_URL]: describeSource("baseUrl", SOURCE_DEFAULT),
+    [CHECK_OUTPUT_DIRECTORY]: describeSource(
+      "outputDirectory",
+      SOURCE_STORED_CONFIG,
+    ),
+    [CHECK_CONFIG]: `apiToken from ${describeSource("apiToken", SOURCE_STORED_CONFIG)}, outputDirectory from ${describeSource("outputDirectory", SOURCE_STORED_CONFIG)}`,
+  };
+
+  return results.map((result) => {
+    const source = sources[result.name];
+
+    return source && result.ok ? annotateSource(result, source) : result;
+  });
+};
+
 export const runDoctorChecks = async (): Promise<CheckResult[]> => {
   const apiToken = getApiToken();
   const outputDirectory = getConfiguredOutputDirectory();
   const baseUrl = getConfiguredBaseUrl();
   const baseUrlResult = checkBaseUrl(baseUrl);
 
-  return [
+  return annotateSources([
     checkConfigPresent(apiToken, outputDirectory),
     baseUrlResult,
     ...(await runNetworkChecks(baseUrlResult, baseUrl, apiToken)),
     await checkOutputDirectory(outputDirectory),
-  ];
+  ]);
 };

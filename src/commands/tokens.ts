@@ -482,7 +482,7 @@ const lookupTokenById = async (id: string): Promise<Token | null> => {
 };
 
 // The token this CLI actually authenticates with is whatever `getApiToken`
-// resolves — `API_TOKEN`, when exported, wins over the stored config value
+// resolves — `MARKPOST_API_TOKEN` (or the deprecated `API_TOKEN`), when exported, wins over the stored config value
 // (see libs/api.ts), and `checkConfig` only ever writes the env var into
 // config when the store is empty, so the two can permanently diverge. Reading
 // through `getApiToken` (not `getConfigValue('apiToken')` directly) keeps this
@@ -539,7 +539,7 @@ const revokeConfirmationDetails = async (
 // flow stays unit-testable by mocking the prompt — mirrors `confirmDeletion`
 // in commands/sources.ts.
 const CONFIGURED_TOKEN_WARNING =
-  "WARNING: this is the token this CLI is currently configured with — revoking it will lock this CLI out until you set a new one, either by exporting API_TOKEN or with `markpost config set apiToken <token>`.";
+  "WARNING: this is the token this CLI is currently configured with — revoking it will lock this CLI out until you set a new one, either by exporting MARKPOST_API_TOKEN or with `markpost config set apiToken <token>`.";
 
 const confirmRevocation = async (
   label: string,

@@ -1,3 +1,4 @@
+import { readEnvSetting } from "#src/libs/env.js";
 import {
   writeFileSync,
   existsSync,
@@ -114,7 +115,8 @@ export const hashContent = (content: string): string => {
 // requireOutputDirectory go through — so every writer sees the real path.
 const getOutputDirectory = () => {
   const configured =
-    process.env.OUTPUT_DIRECTORY ?? (config.get("outputDirectory") as string);
+    readEnvSetting("outputDirectory")?.value ??
+    (config.get("outputDirectory") as string);
 
   if (!configured) {
     return configured;

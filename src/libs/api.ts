@@ -1,3 +1,4 @@
+import { readEnvSetting } from "#src/libs/env.js";
 import { getConfigValue } from "#src/libs/config.js";
 import {
   ApiError,
@@ -57,7 +58,7 @@ export const assertSafeBaseUrl = (baseUrl: string): void => {
 };
 
 export const getConfiguredBaseUrl = (): string =>
-  process.env.BASE_URL ?? DEFAULT_BASE_URL;
+  readEnvSetting("baseUrl")?.value ?? DEFAULT_BASE_URL;
 
 export const getBaseUrl = () => {
   const baseUrl = getConfiguredBaseUrl();
@@ -68,7 +69,7 @@ export const getBaseUrl = () => {
 };
 
 export const getApiToken = (): string | undefined => {
-  return process.env.API_TOKEN ?? getConfigValue("apiToken");
+  return readEnvSetting("apiToken")?.value ?? getConfigValue("apiToken");
 };
 
 // How long any API request may stall before it's aborted. Without this a

@@ -218,6 +218,42 @@ describe("checkOutputDirectory", () => {
   });
 });
 
+describe("runDoctorChecks sources", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("reports which variable supplied each value without printing the token", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "markpost-doctor-"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubEnv("MARKPOST_BASE_URL", "https://markpost.test");
+    vi.stubEnv("BASE_URL", "");
+    vi.stubEnv("API_TOKEN", SECRET_TOKEN);
+    vi.stubEnv("MARKPOST_API_TOKEN", undefined);
+    vi.stubEnv("MARKPOST_OUTPUT_DIRECTORY", directory);
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () => new Response("{}", { status: 200 })),
+    );
+
+    const results = await runDoctorChecks();
+    await rm(directory, { recursive: true, force: true });
+    const detail = (name: string) =>
+      results.find((result) => result.name === name)?.detail;
+
+    expect(detail("base-url")).toContain("from MARKPOST_BASE_URL");
+    expect(detail("output-directory")).toContain(
+      "from MARKPOST_OUTPUT_DIRECTORY",
+    );
+    expect(detail("config")).toContain("apiToken from API_TOKEN");
+    expect(JSON.stringify(results)).not.toContain(SECRET_TOKEN);
+  });
+});
+
 describe("runDoctorChecks", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
