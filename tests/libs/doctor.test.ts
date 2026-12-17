@@ -219,6 +219,31 @@ describe("checkOutputDirectory", () => {
 });
 
 describe("runDoctorChecks sources", () => {
+  const detailOf = (
+    results: { name: string; detail: string }[],
+    name: string,
+  ) => results.find((result) => result.name === name)?.detail;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const name of [
+      "MARKPOST_BASE_URL",
+      "BASE_URL",
+      "MARKPOST_API_TOKEN",
+      "API_TOKEN",
+      "MARKPOST_OUTPUT_DIRECTORY",
+      "OUTPUT_DIRECTORY",
+    ]) {
+      vi.stubEnv(name, undefined);
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () => new Response("{}", { status: 200 })),
+    );
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
@@ -227,30 +252,40 @@ describe("runDoctorChecks sources", () => {
 
   it("reports which variable supplied each value without printing the token", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "markpost-doctor-"));
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.stubEnv("MARKPOST_BASE_URL", "https://markpost.test");
-    vi.stubEnv("BASE_URL", "");
-    vi.stubEnv("API_TOKEN", SECRET_TOKEN);
-    vi.stubEnv("MARKPOST_API_TOKEN", undefined);
-    vi.stubEnv("MARKPOST_OUTPUT_DIRECTORY", directory);
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockImplementation(async () => new Response("{}", { status: 200 })),
-    );
+
+    try {
+      vi.stubEnv("MARKPOST_BASE_URL", "https://markpost.test");
+      vi.stubEnv("API_TOKEN", SECRET_TOKEN);
+      vi.stubEnv("MARKPOST_OUTPUT_DIRECTORY", directory);
+
+      const results = await runDoctorChecks();
+
+      expect(detailOf(results, "base-url")).toContain("from MARKPOST_BASE_URL");
+      expect(detailOf(results, "output-directory")).toContain(
+        "from MARKPOST_OUTPUT_DIRECTORY",
+      );
+      expect(detailOf(results, "config")).toContain("apiToken from API_TOKEN");
+      expect(JSON.stringify(results)).not.toContain(SECRET_TOKEN);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("labels the default base URL and stored config values", async () => {
+    const results = await runDoctorChecks();
+
+    expect(detailOf(results, "base-url")).toContain("from default");
+    expect(detailOf(results, "config")).toBeDefined();
+  });
+
+  it("names the supplying variable on a failing base-url check", async () => {
+    vi.stubEnv("BASE_URL", "http://example.com");
 
     const results = await runDoctorChecks();
-    await rm(directory, { recursive: true, force: true });
-    const detail = (name: string) =>
-      results.find((result) => result.name === name)?.detail;
+    const baseUrl = results.find((result) => result.name === "base-url");
 
-    expect(detail("base-url")).toContain("from MARKPOST_BASE_URL");
-    expect(detail("output-directory")).toContain(
-      "from MARKPOST_OUTPUT_DIRECTORY",
-    );
-    expect(detail("config")).toContain("apiToken from API_TOKEN");
-    expect(JSON.stringify(results)).not.toContain(SECRET_TOKEN);
+    expect(baseUrl?.ok).toBe(false);
+    expect(baseUrl?.detail).toContain("from BASE_URL");
   });
 });
 

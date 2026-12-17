@@ -276,7 +276,13 @@ const annotateSources = (results: CheckResult[]): CheckResult[] => {
   return results.map((result) => {
     const source = sources[result.name];
 
-    return source && result.ok ? annotateSource(result, source) : result;
+    if (!source) {
+      return result;
+    }
+
+    return result.ok || result.name !== CHECK_CONFIG
+      ? annotateSource(result, source)
+      : result;
   });
 };
 

@@ -38,17 +38,26 @@ const warnDeprecated = ({ preferred, deprecated }: EnvNames): void => {
 export const readEnvSetting = (setting: EnvSetting): EnvReading | undefined => {
   const names = ENV_NAMES[setting];
   const preferred = process.env[names.preferred];
+  const deprecated = process.env[names.deprecated];
 
+  if (preferred) {
+    return { value: preferred, variable: names.preferred };
+  }
+
+  if (deprecated) {
+    warnDeprecated(names);
+    return { value: deprecated, variable: names.deprecated };
+  }
+
+  // Only blank values remain. Still report one so an explicitly empty
+  // BASE_URL fails loud instead of silently using the default.
   if (preferred !== undefined) {
     return { value: preferred, variable: names.preferred };
   }
 
-  const deprecated = process.env[names.deprecated];
-
-  if (deprecated === undefined) {
-    return undefined;
+  if (deprecated !== undefined) {
+    return { value: deprecated, variable: names.deprecated };
   }
 
-  warnDeprecated(names);
-  return { value: deprecated, variable: names.deprecated };
+  return undefined;
 };

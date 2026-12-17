@@ -40,6 +40,15 @@ describe("readEnvSetting", () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
+  it("treats an empty MARKPOST_ value as unset and falls back", () => {
+    vi.stubEnv("MARKPOST_OUTPUT_DIRECTORY", "");
+    vi.stubEnv("OUTPUT_DIRECTORY", "/notes");
+
+    expect(readEnvSetting("outputDirectory")?.variable).toBe(
+      "OUTPUT_DIRECTORY",
+    );
+  });
+
   it("falls back to the bare name and warns once naming the replacement", () => {
     vi.stubEnv("OUTPUT_DIRECTORY", "/notes");
 
