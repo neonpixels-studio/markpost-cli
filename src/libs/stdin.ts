@@ -1,7 +1,7 @@
 import { parseNoteText } from "#src/libs/frontmatter.js";
 
-// The `markpost push` argument that means "read the note from stdin", the
-// standard CLI convention (`pbpaste | markpost push -`).
+// The argument that means "read the value from stdin", the standard CLI
+// convention (`pbpaste | markpost push -`).
 export const STDIN_ARGUMENT = "-";
 
 // Label used in place of a file path in push output, since piped input has no
@@ -23,9 +23,8 @@ export interface ParsedNote {
 
 class StdinInputError extends Error {}
 
-const TTY_ERROR =
-  "Nothing piped to stdin. Pipe a note in (e.g. `pbpaste | markpost push -`) or pass a file path.";
-const EMPTY_ERROR = "Stdin was empty; there is no note to push.";
+const TTY_ERROR = "Nothing piped to stdin. Pipe the input in.";
+const EMPTY_ERROR = "Stdin was empty.";
 
 export interface ReadableInput {
   isTTY?: boolean;
@@ -142,4 +141,19 @@ export const parseStdinNote = (
     tags,
     tagsLineUnparseable,
   };
+};
+
+// Reads stdin as a single secret value: surrounding whitespace (including the
+// trailing newline) is dropped and empty input is an error. The error text is
+// fixed so it can never carry the value.
+export const readStdinSecret = async (
+  readInput: ReadInput = readStdinText,
+): Promise<string> => {
+  const secret = (await readInput()).trim();
+
+  if (!secret) {
+    throw new StdinInputError(EMPTY_ERROR);
+  }
+
+  return secret;
 };
