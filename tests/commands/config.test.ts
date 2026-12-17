@@ -313,7 +313,7 @@ describe("runConfigCommand", () => {
       expect(process.exitCode).toBeUndefined();
     });
 
-    it("works the same when the platform is win32", async () => {
+    it("trims a CRLF line ending when the platform is win32", async () => {
       Object.defineProperty(process, "platform", { value: "win32" });
       const runConfigCommand = await importCommand();
 
@@ -380,6 +380,7 @@ describe("runConfigCommand", () => {
       await runConfigCommand(["set", "apiToken"]);
 
       expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith("API token cannot be empty.");
       expect(process.exitCode).toBe(1);
     });
 
