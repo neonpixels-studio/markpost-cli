@@ -37,6 +37,8 @@ describe("parseScopesFlag", () => {
       message: expect.stringContaining("Unknown scope(s): account:write"),
     });
     expect(SCOPE_NAMES).not.toContain("account:write");
+    const message = result.ok ? "" : result.message;
+    expect(message.split("Valid scopes:")[1]).not.toContain("account:write");
   });
 
   it("rejects an empty value", () => {
