@@ -100,7 +100,7 @@ describe("readStdinSecret", () => {
 
   it("rejects empty input with a message that names neither push nor the input", async () => {
     await expect(readStdinSecret(async () => " \n")).rejects.toThrow(
-      "Stdin was empty.",
+      /^Stdin was empty\.$/,
     );
   });
 });

@@ -160,6 +160,10 @@ const getConfig = (key: string | undefined, json: boolean): void => {
   keys.forEach(printKey);
 };
 
+const failMissingValue = (): void => {
+  failWithUsage(EMPTY_VALUE_MESSAGE, USAGE);
+};
+
 const promptForToken = async (): Promise<string> => {
   // Masked so the token never lands in terminal scrollback or a capture.
   const token = await password({ message: TOKEN_PROMPT_MESSAGE, mask: true });
@@ -183,7 +187,7 @@ const resolveTokenValue = async (
   }
 
   if (!isInteractiveTerminal()) {
-    failWithUsage(EMPTY_VALUE_MESSAGE, USAGE);
+    failMissingValue();
     return null;
   }
 
@@ -251,7 +255,7 @@ const setConfig = async (
   readInput: ReadInput,
 ): Promise<void> => {
   if (!key) {
-    failWithUsage(EMPTY_VALUE_MESSAGE, USAGE);
+    failMissingValue();
     return;
   }
 
@@ -267,7 +271,7 @@ const setConfig = async (
   }
 
   if (!resolvedValue) {
-    failWithUsage(EMPTY_VALUE_MESSAGE, USAGE);
+    failMissingValue();
     return;
   }
 
