@@ -23,8 +23,12 @@ export interface ParsedNote {
 
 class StdinInputError extends Error {}
 
-const TTY_ERROR = "Nothing piped to stdin. Pipe the input in.";
-const EMPTY_ERROR = "Stdin was empty.";
+const TTY_ERROR =
+  "Nothing piped to stdin. Pipe a note in (e.g. `pbpaste | markpost push -`) or pass a file path.";
+const EMPTY_ERROR = "Stdin was empty; there is no note to push.";
+const SECRET_TTY_ERROR =
+  "Nothing piped to stdin. Pipe the value in (e.g. `pbpaste | markpost config set apiToken -`).";
+const SECRET_EMPTY_ERROR = "Stdin was empty.";
 
 export interface ReadableInput {
   isTTY?: boolean;
@@ -36,9 +40,10 @@ export interface ReadableInput {
 // than blocking forever waiting for an EOF the user never sends.
 export const readStdinText = async (
   input: ReadableInput = process.stdin,
+  ttyMessage: string = TTY_ERROR,
 ): Promise<string> => {
   if (input.isTTY) {
-    throw new StdinInputError(TTY_ERROR);
+    throw new StdinInputError(ttyMessage);
   }
 
   input.setEncoding("utf-8");
@@ -147,12 +152,12 @@ export const parseStdinNote = (
 // trailing newline) is dropped and empty input is an error. The error text is
 // fixed so it can never carry the value.
 export const readStdinSecret = async (
-  readInput: ReadInput = readStdinText,
+  readInput: ReadInput = () => readStdinText(process.stdin, SECRET_TTY_ERROR),
 ): Promise<string> => {
   const secret = (await readInput()).trim();
 
   if (!secret) {
-    throw new StdinInputError(EMPTY_ERROR);
+    throw new StdinInputError(SECRET_EMPTY_ERROR);
   }
 
   return secret;

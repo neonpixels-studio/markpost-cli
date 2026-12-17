@@ -1083,7 +1083,7 @@ describe("runPushCommand with stdin (`push -`)", () => {
     );
 
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("Nothing piped to stdin"),
+      expect.stringContaining("or pass a file path"),
     );
     expect(createRecord).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
@@ -1095,7 +1095,7 @@ describe("runPushCommand with stdin (`push -`)", () => {
     await runPushCommand(["-"], async () => "  \n\n");
 
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("Stdin was empty"),
+      expect.stringContaining("there is no note to push"),
     );
     expect(createRecord).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);

@@ -202,7 +202,7 @@ inspect or change those values afterwards without hand-editing the file:
 ```bash
 markpost config get                      # show all stored config
 markpost config get apiToken             # show one value
-markpost config set apiToken             # prompt for the API token (hidden input)
+markpost config set apiToken             # prompt for the API token (masked input)
 pbpaste | markpost config set apiToken - # read the API token from stdin
 markpost config set apiToken <token>     # pass the token as an argument (lands in shell history)
 markpost config set outputDirectory '~/notes'  # quote it: a leading ~, $HOME, or ${HOME} is expanded when writing
@@ -216,7 +216,7 @@ and shown in full.
 
 To keep the token out of your shell history and the process list, don't pass it
 as an argument. Either leave the value out on a terminal (`markpost config set
-apiToken` prompts with hidden input), or pipe it in with `-` (`pbpaste |
+apiToken` prompts with masked input), or pipe it in with `-` (`pbpaste |
 markpost config set apiToken -`; the trailing newline is trimmed and empty
 input is an error). With the value left out and stdin not a terminal, the
 command fails with a usage error. The token is never echoed back in full.

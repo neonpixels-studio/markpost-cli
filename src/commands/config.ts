@@ -10,11 +10,7 @@ import {
 } from "#src/libs/config.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import { hasJsonFlag, printJson, withoutJsonFlag } from "#src/libs/output.js";
-import {
-  readStdinSecret,
-  readStdinText,
-  STDIN_ARGUMENT,
-} from "#src/libs/stdin.js";
+import { readStdinSecret, STDIN_ARGUMENT } from "#src/libs/stdin.js";
 import type { ReadInput } from "#src/libs/stdin.js";
 import { isInteractiveTerminal, isPromptAbort } from "#src/libs/terminal.js";
 import { failWithSubcommandUsage, failWithUsage } from "#src/libs/usage.js";
@@ -25,7 +21,7 @@ export const USAGE = `Usage: markpost config <get|set|path> [key] [value] [--jso
                  --json prints machine-readable output (secrets stay masked)
   set <key> <value>  Store <value> under <key>
   set apiToken -     Read the token from stdin (e.g. \`pbpaste | markpost config set apiToken -\`)
-  set apiToken       Prompt for the token with hidden input (needs a terminal)
+  set apiToken       Prompt for the token with masked input (needs a terminal)
   path           Print the location of the config file
 
   keys: ${CONFIG_KEYS.join(", ")}`;
@@ -176,7 +172,7 @@ const promptForToken = async (): Promise<string> => {
 // was already reported. Messages here are fixed text, never the value.
 const resolveTokenValue = async (
   value: string | undefined,
-  readInput: ReadInput,
+  readInput: ReadInput | undefined,
 ): Promise<string | null> => {
   if (value === STDIN_ARGUMENT) {
     return readStdinSecret(readInput);
@@ -204,7 +200,7 @@ const resolveTokenValue = async (
 const resolveSetValue = async (
   key: ConfigKey,
   value: string | undefined,
-  readInput: ReadInput,
+  readInput: ReadInput | undefined,
 ): Promise<string | null> => {
   if (key === API_TOKEN_KEY) {
     return resolveTokenValue(value, readInput);
@@ -219,7 +215,7 @@ const resolveSetValue = async (
 const tryResolveSetValue = async (
   key: ConfigKey,
   value: string | undefined,
-  readInput: ReadInput,
+  readInput: ReadInput | undefined,
 ): Promise<string | null> => {
   try {
     return await resolveSetValue(key, value, readInput);
@@ -252,7 +248,7 @@ const storeConfigValue = (key: ConfigKey, value: string): void => {
 const setConfig = async (
   key: string | undefined,
   value: string | undefined,
-  readInput: ReadInput,
+  readInput: ReadInput | undefined,
 ): Promise<void> => {
   if (!key) {
     failMissingValue();
@@ -284,7 +280,7 @@ const printPath = (): void => {
 
 export const runConfigCommand = async (
   rawArgs: string[],
-  readInput: ReadInput = readStdinText,
+  readInput?: ReadInput,
 ): Promise<void> => {
   const json = hasJsonFlag(rawArgs);
   const args = withoutJsonFlag(rawArgs);

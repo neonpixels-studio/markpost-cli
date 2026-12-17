@@ -278,7 +278,6 @@ describe("runConfigCommand", () => {
   describe("set apiToken from stdin or a prompt", () => {
     const originalStdinIsTTY = process.stdin.isTTY;
     const originalStdoutIsTTY = process.stdout.isTTY;
-    const originalPlatform = process.platform;
 
     const setTerminal = (isTTY: boolean): void => {
       process.stdin.isTTY = isTTY;
@@ -296,7 +295,6 @@ describe("runConfigCommand", () => {
     afterEach(() => {
       process.stdin.isTTY = originalStdinIsTTY;
       process.stdout.isTTY = originalStdoutIsTTY;
-      Object.defineProperty(process, "platform", { value: originalPlatform });
     });
 
     it("reads the token from stdin and trims the trailing newline", async () => {
@@ -313,8 +311,7 @@ describe("runConfigCommand", () => {
       expect(process.exitCode).toBeUndefined();
     });
 
-    it("trims a CRLF line ending when the platform is win32", async () => {
-      Object.defineProperty(process, "platform", { value: "win32" });
+    it("trims a CRLF line ending", async () => {
       const runConfigCommand = await importCommand();
 
       await runConfigCommand(
@@ -338,22 +335,14 @@ describe("runConfigCommand", () => {
       },
     );
 
-    it("reports a terminal stdin without mentioning push", async () => {
-      const { readStdinText } = await import("#src/libs/stdin.js");
+    it("reports a terminal stdin with config wording, not push wording", async () => {
+      setTerminal(true);
       const runConfigCommand = await importCommand();
 
-      await runConfigCommand(["set", "apiToken", "-"], () =>
-        readStdinText({
-          isTTY: true,
-          setEncoding: () => {},
-          [Symbol.asyncIterator]: () => {
-            throw new Error("must not read a TTY");
-          },
-        }),
-      );
+      await runConfigCommand(["set", "apiToken", "-"]);
 
       expect(mockSetConfigValue).not.toHaveBeenCalled();
-      expect(printedText()).toContain("Nothing piped to stdin");
+      expect(printedText()).toContain("markpost config set apiToken -");
       expect(printedText()).not.toContain("push");
       expect(process.exitCode).toBe(1);
     });
@@ -370,7 +359,7 @@ describe("runConfigCommand", () => {
       expect(process.exitCode).toBe(1);
     });
 
-    it("prompts with hidden input when the value is omitted on a terminal", async () => {
+    it("prompts with masked input when the value is omitted on a terminal", async () => {
       setTerminal(true);
       mockPassword.mockResolvedValue(`  ${LONG_TOKEN}  `);
       const runConfigCommand = await importCommand();
