@@ -1318,8 +1318,11 @@ async function runDefaultSync({
     // we don't spin up a self-scheduling daemon (mirrors the conservative
     // autoDelete above). Frontmatter defaults to on — the safe,
     // non-destructive default, matching how conflictStrategy falls back.
+    // A dry run never self-schedules, so it is treated like `once` here: every
+    // early return below (empty queue, fetch failure, empty partial) would
+    // otherwise hand `autoSync` back to the scheduler and loop the preview.
     autoSync =
-      settingsResult.ok && !once
+      settingsResult.ok && !once && !dryRun
         ? normalizeAutoSync(settings?.autoSync)
         : false;
     const includeFrontmatter = settingsResult.ok

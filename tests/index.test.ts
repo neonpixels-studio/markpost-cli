@@ -4303,6 +4303,91 @@ describe("index", () => {
       expect(scheduledAutoSync).toBe(false);
     });
 
+    // Runs a dry run through the scheduler seam and returns what the pass
+    // reported back, i.e. whether the scheduler would re-run it.
+    const captureDryRunScheduling = async () => {
+      process.argv = ["node", "index.js", "sync", "--dry-run"];
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      let scheduledAutoSync: boolean | undefined;
+      vi.mocked(runSyncWithAutoSchedule).mockImplementationOnce(
+        async (runSync) => {
+          scheduledAutoSync = await runSync();
+        },
+      );
+
+      return () => scheduledAutoSync;
+    };
+
+    it("does not reschedule a dry run with an empty queue, even with autoSync on", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const getScheduledAutoSync = await captureDryRunScheduling();
+      await arrangeDryRun({ autoSync: true });
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [],
+        partial: false,
+      });
+
+      await import("#src/index.js");
+
+      expect(mockSpinner.success).toHaveBeenCalledWith(
+        "No new records, exiting...",
+      );
+      expect(getScheduledAutoSync()).toBe(false);
+    });
+
+    it("does not reschedule a dry run after a fetch failure, even with autoSync on", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const getScheduledAutoSync = await captureDryRunScheduling();
+      await arrangeDryRun({ autoSync: true });
+      vi.mocked(fetchAllRecords).mockResolvedValue({ ok: false });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(getScheduledAutoSync()).toBe(false);
+    });
+
+    it("does not reschedule a dry run with an empty partial fetch, even with autoSync on", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const getScheduledAutoSync = await captureDryRunScheduling();
+      await arrangeDryRun({ autoSync: true });
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [],
+        partial: true,
+      });
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(getScheduledAutoSync()).toBe(false);
+    });
+
+    it("still reschedules a non-dry-run pass with an empty queue when autoSync is on", async () => {
+      process.argv = ["node", "index.js", "sync"];
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      let scheduledAutoSync: boolean | undefined;
+      vi.mocked(runSyncWithAutoSchedule).mockImplementationOnce(
+        async (runSync) => {
+          scheduledAutoSync = await runSync();
+        },
+      );
+      await arrangeDryRun({ autoSync: true });
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [],
+        partial: false,
+      });
+
+      await import("#src/index.js");
+
+      expect(scheduledAutoSync).toBe(true);
+    });
+
     it("still rejects an unexpected argument alongside --dry-run", async () => {
       process.argv = ["node", "index.js", "sync", "--dry-run", "oops"];
       const { fetchAllRecords } = await import("#src/libs/records.js");
