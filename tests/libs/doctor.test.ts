@@ -11,6 +11,7 @@ vi.mock("conf", () => ({
 
 import { ApiRequestError } from "#src/libs/api.js";
 import * as apiModule from "#src/libs/api.js";
+import * as configModule from "#src/libs/config.js";
 import {
   CHECK_REACHABLE,
   CHECK_TOKEN,
@@ -271,11 +272,26 @@ describe("runDoctorChecks sources", () => {
     }
   });
 
-  it("labels the default base URL and stored config values", async () => {
+  it("labels the default base URL and does not invent a stored directory", async () => {
     const results = await runDoctorChecks();
 
     expect(detailOf(results, "base-url")).toContain("from default");
-    expect(detailOf(results, "config")).toBeDefined();
+    expect(detailOf(results, "output-directory")).toBe("not configured");
+  });
+
+  it("labels values that come from the stored config", async () => {
+    vi.spyOn(configModule, "getConfigValue").mockImplementation((key) =>
+      key === "apiToken" ? SECRET_TOKEN : "/stored/notes",
+    );
+
+    const results = await runDoctorChecks();
+
+    expect(detailOf(results, "config")).toContain(
+      "apiToken from stored config, outputDirectory from stored config",
+    );
+    expect(detailOf(results, "output-directory")).toContain(
+      "from stored config",
+    );
   });
 
   it("names the supplying variable on a failing base-url check", async () => {
@@ -296,7 +312,7 @@ describe("runDoctorChecks", () => {
     vi.restoreAllMocks();
   });
 
-  it("skips the network checks when BASE_URL is invalid", async () => {
+  it("skips the network checks when base URL is invalid", async () => {
     vi.stubEnv("BASE_URL", "not a url");
     vi.stubEnv("API_TOKEN", SECRET_TOKEN);
     vi.stubEnv("OUTPUT_DIRECTORY", "");

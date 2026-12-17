@@ -209,7 +209,7 @@ describe("checkConfig", () => {
         error: "config_required",
         missing: "apiToken",
       });
-      expect(parsed.message).toContain("API_TOKEN");
+      expect(parsed.message).toContain("MARKPOST_API_TOKEN");
       // Invite-only alpha: point a token-less user at the waitlist without
       // changing the documented code or `missing` field.
       expect(parsed.message.endsWith(` ${WAITLIST_SENTENCE}`)).toBe(true);
@@ -237,7 +237,7 @@ describe("checkConfig", () => {
         error: "config_required",
         missing: "outputDirectory",
       });
-      expect(parsed.message).toContain("OUTPUT_DIRECTORY");
+      expect(parsed.message).toContain("MARKPOST_OUTPUT_DIRECTORY");
       expect(parsed.message).not.toContain(WAITLIST_SENTENCE);
       expect(process.exitCode).toBe(1);
       expect(exitSpy).not.toHaveBeenCalled();
@@ -284,6 +284,17 @@ describe("checkConfig", () => {
       await checkConfig();
       expect(mockSet).toHaveBeenCalledWith("apiToken", "env-token");
       expect(input).not.toHaveBeenCalled();
+    });
+
+    it("sets token from MARKPOST_API_TOKEN ahead of API_TOKEN", async () => {
+      process.env.MARKPOST_API_TOKEN = "preferred-token";
+      process.env.API_TOKEN = "env-token";
+      try {
+        await checkConfig();
+      } finally {
+        delete process.env.MARKPOST_API_TOKEN;
+      }
+      expect(mockSet).toHaveBeenCalledWith("apiToken", "preferred-token");
     });
 
     it("prompts and sets token when not in env or config", async () => {

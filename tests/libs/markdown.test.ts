@@ -211,6 +211,22 @@ describe("writeMarkdown", () => {
     );
   });
 
+  it("prefers MARKPOST_OUTPUT_DIRECTORY over the bare OUTPUT_DIRECTORY", () => {
+    process.env.MARKPOST_OUTPUT_DIRECTORY = "/preferred/output";
+
+    try {
+      writeMarkdown(mockRecord);
+    } finally {
+      delete process.env.MARKPOST_OUTPUT_DIRECTORY;
+    }
+
+    expect(writeFileSync).toHaveBeenCalledWith(
+      resolve("/preferred/output", "test-title.md"),
+      mockRecord.content,
+      EXCLUSIVE_WRITE_OPTIONS,
+    );
+  });
+
   it("prefers OUTPUT_DIRECTORY over the persisted config value when both are set", () => {
     vi.mocked(config.get).mockReturnValue("/other/output");
 

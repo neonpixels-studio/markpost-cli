@@ -236,8 +236,8 @@ const runNetworkChecks = async (
 ): Promise<CheckResult[]> => {
   if (!baseUrlResult.ok) {
     return [
-      skipped(CHECK_REACHABLE, "BASE_URL is invalid"),
-      skipped(CHECK_TOKEN, "BASE_URL is invalid"),
+      skipped(CHECK_REACHABLE, "base URL is invalid"),
+      skipped(CHECK_TOKEN, "base URL is invalid"),
     ];
   }
 
@@ -258,33 +258,38 @@ const describeSource = (setting: EnvSetting, fallback: string): string => {
   return readEnvSetting(setting)?.variable ?? fallback;
 };
 
-const annotateSource = (result: CheckResult, source: string): CheckResult => ({
+const annotateSource = (result: CheckResult, suffix: string): CheckResult => ({
   ...result,
-  detail: `${result.detail} (from ${source})`,
+  detail: `${result.detail} (${suffix})`,
 });
 
+// Only describe a stored-config source when a stored value really exists.
+const describeOutputDirectorySource = (): string | undefined => {
+  const fallback = getConfigValue("outputDirectory")
+    ? SOURCE_STORED_CONFIG
+    : undefined;
+
+  return readEnvSetting("outputDirectory")?.variable ?? fallback;
+};
+
 const annotateSources = (results: CheckResult[]): CheckResult[] => {
-  const sources: Record<string, string> = {
-    [CHECK_BASE_URL]: describeSource("baseUrl", SOURCE_DEFAULT),
-    [CHECK_OUTPUT_DIRECTORY]: describeSource(
-      "outputDirectory",
-      SOURCE_STORED_CONFIG,
-    ),
-    [CHECK_CONFIG]: `apiToken from ${describeSource("apiToken", SOURCE_STORED_CONFIG)}, outputDirectory from ${describeSource("outputDirectory", SOURCE_STORED_CONFIG)}`,
+  const outputDirectorySource = describeOutputDirectorySource();
+  const suffixes: Record<string, string | undefined> = {
+    [CHECK_BASE_URL]: `from ${describeSource("baseUrl", SOURCE_DEFAULT)}`,
+    [CHECK_OUTPUT_DIRECTORY]: outputDirectorySource
+      ? `from ${outputDirectorySource}`
+      : undefined,
+    [CHECK_CONFIG]: `apiToken from ${describeSource("apiToken", SOURCE_STORED_CONFIG)}, outputDirectory from ${outputDirectorySource ?? SOURCE_STORED_CONFIG}`,
   };
 
   return results.map((result) => {
-    const source = sources[result.name];
+    const suffix = suffixes[result.name];
 
-    if (!source) {
+    if (!suffix || (result.name === CHECK_CONFIG && !result.ok)) {
       return result;
     }
 
-    if (result.name === CHECK_CONFIG && !result.ok) {
-      return result;
-    }
-
-    return annotateSource(result, source);
+    return annotateSource(result, suffix);
   });
 };
 
