@@ -37,27 +37,20 @@ const warnDeprecated = ({ preferred, deprecated }: EnvNames): void => {
 // that supplied the value, never anything derived from the value itself.
 export const readEnvSetting = (setting: EnvSetting): EnvReading | undefined => {
   const names = ENV_NAMES[setting];
-  const preferred = process.env[names.preferred];
-  const deprecated = process.env[names.deprecated];
+  const candidates = [names.preferred, names.deprecated];
+  // A non-empty value wins; a blank one is still reported (preferred first)
+  // so an explicitly empty BASE_URL fails loud instead of using the default.
+  const variable =
+    candidates.find((name) => process.env[name]) ??
+    candidates.find((name) => process.env[name] !== undefined);
 
-  if (preferred) {
-    return { value: preferred, variable: names.preferred };
+  if (!variable) {
+    return undefined;
   }
 
-  if (deprecated) {
+  if (variable === names.deprecated) {
     warnDeprecated(names);
-    return { value: deprecated, variable: names.deprecated };
   }
 
-  // Only blank values remain. Still report one so an explicitly empty
-  // BASE_URL fails loud instead of silently using the default.
-  if (preferred !== undefined) {
-    return { value: preferred, variable: names.preferred };
-  }
-
-  if (deprecated !== undefined) {
-    return { value: deprecated, variable: names.deprecated };
-  }
-
-  return undefined;
+  return { value: process.env[variable] ?? "", variable };
 };

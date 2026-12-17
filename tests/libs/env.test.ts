@@ -49,6 +49,22 @@ describe("readEnvSetting", () => {
     );
   });
 
+  it("reports a blank value so an empty URL is not silently defaulted", () => {
+    vi.stubEnv("MARKPOST_BASE_URL", "");
+    expect(readEnvSetting("baseUrl")).toEqual({
+      value: "",
+      variable: "MARKPOST_BASE_URL",
+    });
+
+    vi.stubEnv("MARKPOST_BASE_URL", undefined);
+    vi.stubEnv("BASE_URL", "");
+    expect(readEnvSetting("baseUrl")).toEqual({
+      value: "",
+      variable: "BASE_URL",
+    });
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("falls back to the bare name and warns once naming the replacement", () => {
     vi.stubEnv("OUTPUT_DIRECTORY", "/notes");
 

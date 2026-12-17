@@ -280,9 +280,11 @@ const annotateSources = (results: CheckResult[]): CheckResult[] => {
       return result;
     }
 
-    return result.ok || result.name !== CHECK_CONFIG
-      ? annotateSource(result, source)
-      : result;
+    if (result.name === CHECK_CONFIG && !result.ok) {
+      return result;
+    }
+
+    return annotateSource(result, source);
   });
 };
 
