@@ -11,9 +11,9 @@ import {
   MARK_TIMED_OUT,
   MarkSyncedOutcome,
   MarkSyncedResult,
+  type FetchAllRecordsResult,
 } from "#src/libs/records.js";
 import type { WrittenRecordState } from "#src/libs/markdown.js";
-import type { FetchAllRecordsResult } from "#src/libs/records.js";
 
 vi.mock("#src/libs/config.js", () => ({
   checkConfig: vi.fn().mockResolvedValue(true),
@@ -4286,8 +4286,9 @@ describe("index", () => {
       );
     });
 
-    // Runs a pass through the scheduler seam and returns a getter for what the
-    // pass reported back, i.e. whether the scheduler would re-run it.
+    // Sets process.argv (so call it before importing the CLI) and returns a
+    // getter for what the pass reported back, i.e. whether the scheduler would
+    // re-run it.
     const captureScheduledAutoSync = async (argv: string[]) => {
       process.argv = ["node", "index.js", ...argv];
       const { runSyncWithAutoSchedule } =
