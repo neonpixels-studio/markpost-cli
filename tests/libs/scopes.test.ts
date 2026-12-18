@@ -29,6 +29,18 @@ describe("parseScopesFlag", () => {
     });
   });
 
+  it("rejects the retired account:write scope and does not offer it", () => {
+    const result = parseScopesFlag("records:read,account:write");
+
+    expect(result).toMatchObject({
+      ok: false,
+      message: expect.stringContaining("Unknown scope(s): account:write"),
+    });
+    expect(SCOPE_NAMES).not.toContain("account:write");
+    const message = result.ok ? "" : result.message;
+    expect(message.split("Valid scopes:")[1]).not.toContain("account:write");
+  });
+
   it("rejects an empty value", () => {
     expect(parseScopesFlag("").ok).toBe(false);
     expect(parseScopesFlag(" , ").ok).toBe(false);
