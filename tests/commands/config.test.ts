@@ -1,11 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockGetConfigValue, mockSetConfigValue, mockGetConfigPath } =
-  vi.hoisted(() => ({
-    mockGetConfigValue: vi.fn(),
-    mockSetConfigValue: vi.fn(),
-    mockGetConfigPath: vi.fn(),
-  }));
+const {
+  mockGetConfigValue,
+  mockSetConfigValue,
+  mockGetConfigPath,
+  mockPassword,
+} = vi.hoisted(() => ({
+  mockGetConfigValue: vi.fn(),
+  mockSetConfigValue: vi.fn(),
+  mockGetConfigPath: vi.fn(),
+  mockPassword: vi.fn(),
+}));
+
+vi.mock("@inquirer/prompts", () => ({ password: mockPassword }));
 
 // `conf` instantiates a filesystem-backed store at import time; stub it so
 // loading the real config module in tests never touches disk.
@@ -264,6 +271,208 @@ describe("runConfigCommand", () => {
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining("Could not save apiToken"),
       );
+      expect(process.exitCode).toBe(1);
+    });
+  });
+
+  describe("set apiToken from stdin or a prompt", () => {
+    const originalStdinIsTTY = process.stdin.isTTY;
+    const originalStdoutIsTTY = process.stdout.isTTY;
+
+    const setTerminal = (isTTY: boolean): void => {
+      process.stdin.isTTY = isTTY;
+      process.stdout.isTTY = isTTY;
+    };
+
+    const printedText = (): string =>
+      [
+        ...vi.mocked(console.log).mock.calls,
+        ...vi.mocked(console.error).mock.calls,
+      ]
+        .flat()
+        .join("\n");
+
+    afterEach(() => {
+      process.stdin.isTTY = originalStdinIsTTY;
+      process.stdout.isTTY = originalStdoutIsTTY;
+    });
+
+    it("reads the token from stdin and trims the trailing newline", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(
+        ["set", "apiToken", "-"],
+        async () => `${LONG_TOKEN}\n`,
+      );
+
+      expect(mockSetConfigValue).toHaveBeenCalledWith("apiToken", LONG_TOKEN);
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(printedText()).not.toContain(LONG_TOKEN);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("trims a CRLF line ending", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(
+        ["set", "apiToken", "-"],
+        async () => `${LONG_TOKEN}\r\n`,
+      );
+
+      expect(mockSetConfigValue).toHaveBeenCalledWith("apiToken", LONG_TOKEN);
+    });
+
+    it.each(["", "  \n"])(
+      "fails on empty stdin (%j) and stores nothing",
+      async (stdin) => {
+        const runConfigCommand = await importCommand();
+
+        await runConfigCommand(["set", "apiToken", "-"], async () => stdin);
+
+        expect(mockSetConfigValue).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith("Stdin was empty.");
+        expect(process.exitCode).toBe(1);
+      },
+    );
+
+    it("reports a terminal stdin with config wording, not push wording", async () => {
+      setTerminal(true);
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken", "-"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(printedText()).toContain("markpost config set apiToken -");
+      expect(printedText()).not.toContain("push");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("reports an stdin read failure and stores nothing", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken", "-"], async () => {
+        throw new Error("EIO: read failed");
+      });
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith("EIO: read failed");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("prompts with masked input when the value is omitted on a terminal", async () => {
+      setTerminal(true);
+      mockPassword.mockResolvedValue(`  ${LONG_TOKEN}  `);
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).toHaveBeenCalledWith(
+        expect.objectContaining({ mask: true }),
+      );
+      expect(mockSetConfigValue).toHaveBeenCalledWith("apiToken", LONG_TOKEN);
+      expect(printedText()).not.toContain(LONG_TOKEN);
+    });
+
+    it("fails on an empty prompt answer and stores nothing", async () => {
+      setTerminal(true);
+      mockPassword.mockResolvedValue("   ");
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith("API token cannot be empty.");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("exits quietly when the prompt is aborted", async () => {
+      setTerminal(true);
+      const abort = new Error("aborted");
+      abort.name = "ExitPromptError";
+      mockPassword.mockRejectedValue(abort);
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("rejects a prompted token with inner whitespace without echoing it", async () => {
+      setTerminal(true);
+      mockPassword.mockResolvedValue("abc def");
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(printedText()).toContain("single token");
+      expect(printedText()).not.toContain("abc def");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("rejects an argument token with inner whitespace without echoing it", async () => {
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken", "abc def"]);
+
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(printedText()).toContain("single token");
+      expect(printedText()).not.toContain("abc def");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the usage error when stdout is a terminal but stdin is piped", async () => {
+      setTerminal(true);
+      process.stdin.isTTY = false;
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the usage error when only stdout is piped", async () => {
+      setTerminal(true);
+      process.stdout.isTTY = false;
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the usage error when the value is omitted and stdin is not a terminal", async () => {
+      setTerminal(false);
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "apiToken"]);
+
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("non-empty value are required"),
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("leaves other keys unchanged: no stdin read, no prompt", async () => {
+      setTerminal(true);
+      const readInput = vi.fn();
+      const runConfigCommand = await importCommand();
+
+      await runConfigCommand(["set", "outputDirectory", "-"], readInput);
+      await runConfigCommand(["set", "outputDirectory"], readInput);
+
+      expect(readInput).not.toHaveBeenCalled();
+      expect(mockPassword).not.toHaveBeenCalled();
+      expect(mockSetConfigValue).toHaveBeenCalledTimes(1);
+      expect(mockSetConfigValue).toHaveBeenCalledWith("outputDirectory", "-");
       expect(process.exitCode).toBe(1);
     });
   });

@@ -202,7 +202,9 @@ inspect or change those values afterwards without hand-editing the file:
 ```bash
 markpost config get                      # show all stored config
 markpost config get apiToken             # show one value
-markpost config set apiToken <token>     # change the stored API token
+markpost config set apiToken             # prompt for the API token (masked input)
+pbpaste | markpost config set apiToken - # read the API token from stdin
+markpost config set apiToken <token>     # pass the token as an argument (lands in shell history)
 markpost config set outputDirectory '~/notes'  # quote it: a leading ~, $HOME, or ${HOME} is expanded when writing
 markpost config path                     # print the config file location
 ```
@@ -212,10 +214,17 @@ shows only the first and last four characters (e.g. `sk_a****wxyz`), and fully
 masks tokens too short to redact safely. The output directory is a plain path
 and shown in full.
 
-Note that `config set apiToken <token>` puts the token in your shell history.
-Prefer a leading space (with `HISTCONTROL=ignorespace`, or `setopt
-HIST_IGNORE_SPACE` in zsh) to keep it out, or set `MARKPOST_API_TOKEN` in the
-environment instead.
+To keep the token out of your shell history and the process list, don't pass it
+as an argument. Either leave the value out on a terminal (`markpost config set
+apiToken` prompts with masked input), or pipe it in with `-` (`pbpaste |
+markpost config set apiToken -`; the trailing newline is trimmed and empty
+input, or input with spaces, extra lines, or control characters, is an
+error). With the value left out and no interactive terminal (stdin or stdout
+piped), the command fails with a usage error. The token is never echoed back in full.
+
+Passing the token as an argument puts it in your shell history. A leading
+space (with `HISTCONTROL=ignorespace`, or `setopt HIST_IGNORE_SPACE` in zsh)
+keeps it out, or set `MARKPOST_API_TOKEN` in the environment instead.
 
 ## Development
 

@@ -1,7 +1,7 @@
 import { parseNoteText } from "#src/libs/frontmatter.js";
 
-// The `markpost push` argument that means "read the note from stdin", the
-// standard CLI convention (`pbpaste | markpost push -`).
+// The argument that means "read the value from stdin", the standard CLI
+// convention (`pbpaste | markpost push -`).
 export const STDIN_ARGUMENT = "-";
 
 // Label used in place of a file path in push output, since piped input has no
@@ -26,6 +26,12 @@ class StdinInputError extends Error {}
 const TTY_ERROR =
   "Nothing piped to stdin. Pipe a note in (e.g. `pbpaste | markpost push -`) or pass a file path.";
 const EMPTY_ERROR = "Stdin was empty; there is no note to push.";
+const SECRET_TTY_ERROR =
+  "Nothing piped to stdin. Pipe the value in (e.g. `pbpaste | markpost config set apiToken -`).";
+const SECRET_EMPTY_ERROR = "Stdin was empty.";
+const SECRET_INVALID_ERROR =
+  "The value must be a single token with no spaces, line breaks, or control characters.";
+const WHITESPACE_OR_CONTROL_PATTERN = /[\s\p{Cc}\p{Cf}]/u;
 
 export interface ReadableInput {
   isTTY?: boolean;
@@ -37,9 +43,10 @@ export interface ReadableInput {
 // than blocking forever waiting for an EOF the user never sends.
 export const readStdinText = async (
   input: ReadableInput = process.stdin,
+  ttyMessage: string = TTY_ERROR,
 ): Promise<string> => {
   if (input.isTTY) {
-    throw new StdinInputError(TTY_ERROR);
+    throw new StdinInputError(ttyMessage);
   }
 
   input.setEncoding("utf-8");
@@ -142,4 +149,29 @@ export const parseStdinNote = (
     tags,
     tagsLineUnparseable,
   };
+};
+
+// Reads stdin as a single secret value: surrounding whitespace (including the
+// trailing newline) is dropped and empty input is an error. The error text is
+// fixed so it can never carry the value.
+export const readStdinSecret = async (
+  readInput: ReadInput = () => readStdinText(process.stdin, SECRET_TTY_ERROR),
+): Promise<string> => {
+  const secret = (await readInput()).trim();
+
+  if (!secret) {
+    throw new StdinInputError(SECRET_EMPTY_ERROR);
+  }
+
+  return assertSingleValue(secret);
+};
+
+// Throws a fixed-text error (never the value) when a secret holds whitespace or
+// invisible characters, which would only fail later as an opaque auth error.
+export const assertSingleValue = (secret: string): string => {
+  if (WHITESPACE_OR_CONTROL_PATTERN.test(secret)) {
+    throw new StdinInputError(SECRET_INVALID_ERROR);
+  }
+
+  return secret;
 };

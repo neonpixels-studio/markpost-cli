@@ -1,3 +1,4 @@
+import { password } from "@inquirer/prompts";
 import chalk from "chalk";
 import {
   CONFIG_KEYS,
@@ -7,8 +8,15 @@ import {
   isConfigKey,
   setConfigValue,
 } from "#src/libs/config.js";
-import { failWithMessage } from "#src/libs/errors.js";
+import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import { hasJsonFlag, printJson, withoutJsonFlag } from "#src/libs/output.js";
+import {
+  assertSingleValue,
+  readStdinSecret,
+  STDIN_ARGUMENT,
+} from "#src/libs/stdin.js";
+import type { ReadInput } from "#src/libs/stdin.js";
+import { isInteractiveTerminal, isPromptAbort } from "#src/libs/terminal.js";
 import { failWithSubcommandUsage, failWithUsage } from "#src/libs/usage.js";
 
 export const USAGE = `Usage: markpost config <get|set|path> [key] [value] [--json]
@@ -16,13 +24,19 @@ export const USAGE = `Usage: markpost config <get|set|path> [key] [value] [--jso
   get [key] [--json]  Show all stored config, or just <key> if given;
                  --json prints machine-readable output (secrets stay masked)
   set <key> <value>  Store <value> under <key>
+  set apiToken -     Read the token from stdin (e.g. \`pbpaste | markpost config set apiToken -\`)
+  set apiToken       Prompt for the token with masked input (needs a terminal)
   path           Print the location of the config file
 
   keys: ${CONFIG_KEYS.join(", ")}`;
 
 // apiToken is a secret, so it's never printed in full. outputDirectory is a
 // plain path and shown as-is.
-const SENSITIVE_KEYS = new Set<ConfigKey>(["apiToken"]);
+const API_TOKEN_KEY: ConfigKey = "apiToken";
+const SENSITIVE_KEYS = new Set<ConfigKey>([API_TOKEN_KEY]);
+const TOKEN_PROMPT_MESSAGE = "API token";
+const EMPTY_VALUE_MESSAGE = "Both a key and a non-empty value are required.";
+const EMPTY_PROMPT_MESSAGE = "API token cannot be empty.";
 
 const NOT_SET_LABEL = "(not set)";
 const GET_SUBCOMMAND = "get";
@@ -145,11 +159,102 @@ const getConfig = (key: string | undefined, json: boolean): void => {
   keys.forEach(printKey);
 };
 
-const setConfig = (key?: string, value?: string): void => {
-  const trimmedValue = value?.trim();
+const failMissingValue = (): void => {
+  failWithUsage(EMPTY_VALUE_MESSAGE, USAGE);
+};
 
-  if (!key || !trimmedValue) {
-    failWithUsage("Both a key and a non-empty value are required.", USAGE);
+const promptForToken = async (): Promise<string> => {
+  // Masked so the token never lands in terminal scrollback or a capture.
+  const token = await password({ message: TOKEN_PROMPT_MESSAGE, mask: true });
+
+  return assertSingleValue(token.trim());
+};
+
+// The token's value for `set apiToken`: `-` reads stdin, an omitted value
+// prompts on a terminal, anything else is used as typed. Null means a failure
+// was already reported. Messages here are fixed text, never the value.
+const resolveTokenValue = async (
+  value: string | undefined,
+  readInput: ReadInput | undefined,
+): Promise<string | null> => {
+  if (value === STDIN_ARGUMENT) {
+    return readStdinSecret(readInput);
+  }
+
+  if (value !== undefined) {
+    return assertSingleValue(value.trim());
+  }
+
+  if (!isInteractiveTerminal()) {
+    failMissingValue();
+    return null;
+  }
+
+  const token = await promptForToken();
+
+  if (!token) {
+    failWithMessage(EMPTY_PROMPT_MESSAGE);
+    return null;
+  }
+
+  return token;
+};
+
+const resolveSetValue = async (
+  key: ConfigKey,
+  value: string | undefined,
+  readInput: ReadInput | undefined,
+): Promise<string | null> => {
+  if (key === API_TOKEN_KEY) {
+    return resolveTokenValue(value, readInput);
+  }
+
+  return value?.trim() ?? "";
+};
+
+// Null means the failure was already reported. A prompt abort (Ctrl+C) exits
+// quietly; every other error message is fixed text or an I/O error, never the
+// value.
+const tryResolveSetValue = async (
+  key: ConfigKey,
+  value: string | undefined,
+  readInput: ReadInput | undefined,
+): Promise<string | null> => {
+  try {
+    return await resolveSetValue(key, value, readInput);
+  } catch (error) {
+    if (isPromptAbort(error)) {
+      return null;
+    }
+
+    failWithMessage(messageFromError(error));
+    return null;
+  }
+};
+
+const storeConfigValue = (key: ConfigKey, value: string): void => {
+  // `conf` throws on schema-validation and filesystem errors (e.g. an
+  // unwritable config dir); surface a friendly message rather than a stack
+  // trace.
+  try {
+    setConfigValue(key, value);
+  } catch (error) {
+    const detail = messageFromError(error);
+    console.error(chalk.redBright(`Could not save ${key}: ${detail}`));
+    process.exitCode = 1;
+    return;
+  }
+
+  console.log(chalk.greenBright(`Set ${key} to ${formatValue(key, value)}`));
+};
+
+const setConfig = async (
+  key: string | undefined,
+  value: string | undefined,
+  readInput: ReadInput | undefined,
+): Promise<void> => {
+  if (!key) {
+    failMissingValue();
     return;
   }
 
@@ -158,28 +263,28 @@ const setConfig = (key?: string, value?: string): void => {
     return;
   }
 
-  // `conf` throws on schema-validation and filesystem errors (e.g. an
-  // unwritable config dir); surface a friendly message rather than a stack
-  // trace.
-  try {
-    setConfigValue(key, trimmedValue);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    console.error(chalk.redBright(`Could not save ${key}: ${detail}`));
-    process.exitCode = 1;
+  const resolvedValue = await tryResolveSetValue(key, value, readInput);
+
+  if (resolvedValue === null) {
     return;
   }
 
-  console.log(
-    chalk.greenBright(`Set ${key} to ${formatValue(key, trimmedValue)}`),
-  );
+  if (!resolvedValue) {
+    failMissingValue();
+    return;
+  }
+
+  storeConfigValue(key, resolvedValue);
 };
 
 const printPath = (): void => {
   console.log(getConfigPath());
 };
 
-export const runConfigCommand = async (rawArgs: string[]): Promise<void> => {
+export const runConfigCommand = async (
+  rawArgs: string[],
+  readInput?: ReadInput,
+): Promise<void> => {
   const json = hasJsonFlag(rawArgs);
   const args = withoutJsonFlag(rawArgs);
   const [subcommand, key, value] = args;
@@ -213,7 +318,7 @@ export const runConfigCommand = async (rawArgs: string[]): Promise<void> => {
   }
 
   if (subcommand === "set") {
-    setConfig(key, value);
+    await setConfig(key, value, readInput);
     return;
   }
 

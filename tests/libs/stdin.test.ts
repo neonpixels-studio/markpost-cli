@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   deriveStdinTitle,
   parseStdinNote,
+  readStdinSecret,
   readStdinText,
 } from "#src/libs/stdin.js";
 import type { ReadableInput } from "#src/libs/stdin.js";
@@ -88,4 +89,27 @@ describe("parseStdinNote", () => {
   it("rejects empty input", () => {
     expect(() => parseStdinNote(" \n")).toThrow("Stdin was empty");
   });
+});
+
+describe("readStdinSecret", () => {
+  it("trims surrounding whitespace and the trailing newline", async () => {
+    expect(await readStdinSecret(async () => "  secret-value\n")).toBe(
+      "secret-value",
+    );
+  });
+
+  it("rejects empty input with a message that names neither push nor the input", async () => {
+    await expect(readStdinSecret(async () => " \n")).rejects.toThrow(
+      /^Stdin was empty\.$/,
+    );
+  });
+
+  it.each(["abc\ndef\n", "abc def", "abc\u0000def", "abc\u200Bdef"])(
+    "rejects a value with inner whitespace or control characters (%j) without echoing it",
+    async (input) => {
+      await expect(readStdinSecret(async () => input)).rejects.toThrow(
+        /^The value must be a single token with no spaces, line breaks, or control characters\.$/,
+      );
+    },
+  );
 });
