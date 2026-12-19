@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   gitleaks:
-    uses: neonpixels-studio/packages/.github/workflows/gitleaks.yml@2dccbb05891144b32fd3711ca8b93750ff9b5e6d # 2026-12-12 packages main
+    uses: neonpixels-studio/packages/.github/workflows/gitleaks.yml@65ce74bd3278bed9355f7d4da731d997550e024f # 2026-12-12 packages main
     permissions:
       contents: read
 
