@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ERROR_STATUS } from "#src/libs/records.js";
@@ -925,7 +928,7 @@ describe("runRecordsCommand", () => {
       expect(updateRecord).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining(
-          "Nothing to update: pass --title and/or --content.",
+          "Nothing to update: pass --title, --content and/or --content-file.",
         ),
       );
       expect(process.exitCode).toBe(1);
@@ -1054,6 +1057,206 @@ describe("runRecordsCommand", () => {
         expect(process.exitCode).toBe(1);
       },
     );
+
+    describe("--content-file", () => {
+      let directory: string;
+
+      beforeEach(() => {
+        directory = mkdtempSync(join(tmpdir(), "markpost-content-file-"));
+      });
+
+      afterEach(() => {
+        rmSync(directory, { recursive: true, force: true });
+      });
+
+      const run = async (
+        extraArgs: string[],
+        readInput: () => Promise<string> = () => Promise.resolve(""),
+      ) => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        const { checkConfig } = await import("#src/libs/config.js");
+        vi.mocked(checkConfig).mockResolvedValue(true);
+        vi.mocked(updateRecord).mockResolvedValue(updatedRecord);
+        const { runRecordsCommand } = await import("#src/commands/records.js");
+
+        await runRecordsCommand(["update", "abc-123", ...extraArgs], readInput);
+
+        return updateRecord;
+      };
+
+      const expectUsageError = (updateRecord: unknown, message: string) => {
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining(message),
+        );
+        expect(process.exitCode).toBe(1);
+      };
+
+      it("sends the file text as the new content", async () => {
+        const filePath = join(directory, "note.md");
+        writeFileSync(filePath, "Body from a file\n");
+
+        const updateRecord = await run(["--content-file", filePath]);
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { title: undefined, content: "Body from a file\n" },
+          false,
+        );
+      });
+
+      it("reads stdin when the value is -", async () => {
+        const updateRecord = await run(["--content-file", "-"], () =>
+          Promise.resolve("Piped body\n"),
+        );
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { title: undefined, content: "Piped body\n" },
+          false,
+        );
+      });
+
+      it("strips frontmatter and the mirrored heading like push", async () => {
+        const filePath = join(directory, "synced.md");
+        writeFileSync(
+          filePath,
+          "---\ntitle: Title\nsource: webhook/github\ncreated: 2026-06-14T09:41:02Z\ntags: [a]\n---\n\n# Title\n\nReal body\n",
+        );
+
+        const updateRecord = await run(["--content-file", filePath]);
+
+        const [, attributes] = vi.mocked(updateRecord).mock.calls[0];
+        expect(attributes.content).toContain("Real body");
+        expect(attributes.content).not.toContain("source: webhook/github");
+        expect(attributes.content).not.toContain("# Title");
+      });
+
+      it("rejects --content together with --content-file before any request", async () => {
+        const filePath = join(directory, "note.md");
+        writeFileSync(filePath, "Body");
+
+        const updateRecord = await run([
+          "--content",
+          "inline",
+          "--content-file",
+          filePath,
+        ]);
+
+        expectUsageError(
+          updateRecord,
+          "--content and --content-file cannot be combined.",
+        );
+      });
+
+      it("rejects a missing file", async () => {
+        const updateRecord = await run([
+          "--content-file",
+          join(directory, "nope.md"),
+        ]);
+
+        expectUsageError(updateRecord, "Could not read --content-file");
+      });
+
+      it("rejects a directory", async () => {
+        const folder = join(directory, "folder");
+        mkdirSync(folder);
+
+        const updateRecord = await run(["--content-file", folder]);
+
+        expectUsageError(updateRecord, "is a directory, not a file.");
+      });
+
+      it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+        "rejects an unreadable file",
+        async () => {
+          const filePath = join(directory, "locked.md");
+          writeFileSync(filePath, "Body", { mode: 0o000 });
+
+          const updateRecord = await run(["--content-file", filePath]);
+
+          expectUsageError(updateRecord, "Could not read --content-file");
+        },
+      );
+
+      it("rejects an empty file instead of clearing the content", async () => {
+        const filePath = join(directory, "empty.md");
+        writeFileSync(filePath, "");
+
+        const updateRecord = await run(["--content-file", filePath]);
+
+        expectUsageError(updateRecord, "has no content to update with.");
+      });
+
+      it("rejects a file holding only frontmatter", async () => {
+        const filePath = join(directory, "meta.md");
+        writeFileSync(
+          filePath,
+          "---\ntitle: Title\nsource: webhook/github\ncreated: 2026-06-14T09:41:02Z\ntags: [a]\n---\n\n# Title",
+        );
+
+        const updateRecord = await run(["--content-file", filePath]);
+
+        expectUsageError(updateRecord, "has no content to update with.");
+      });
+
+      it("rejects empty stdin", async () => {
+        const updateRecord = await run(["--content-file", "-"], () =>
+          Promise.resolve("  \n"),
+        );
+
+        expectUsageError(updateRecord, "stdin has no content to update with.");
+      });
+
+      it("fails with push's message when stdin is an interactive terminal", async () => {
+        const { readStdinText } = await import("#src/libs/stdin.js");
+        const terminal = {
+          isTTY: true,
+          setEncoding: vi.fn(),
+          [Symbol.asyncIterator]: vi.fn(),
+        };
+
+        const updateRecord = await run(["--content-file", "-"], () =>
+          readStdinText(terminal),
+        );
+
+        expectUsageError(updateRecord, "Nothing piped to stdin.");
+        expect(terminal.setEncoding).not.toHaveBeenCalled();
+      });
+
+      it("works together with --title and --json", async () => {
+        const filePath = join(directory, "note.md");
+        writeFileSync(filePath, "Body");
+
+        const updateRecord = await run([
+          "--title",
+          "New Title",
+          "--content-file",
+          filePath,
+          "--json",
+        ]);
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { title: "New Title", content: "Body" },
+          true,
+        );
+      });
+
+      it("rejects --content-file passed more than once", async () => {
+        const updateRecord = await run([
+          "--content-file",
+          "a.md",
+          "--content-file",
+          "b.md",
+        ]);
+
+        expectUsageError(
+          updateRecord,
+          "--content-file was given more than once.",
+        );
+      });
+    });
 
     it("calls updateRecord with only the given attributes", async () => {
       const { updateRecord } = await import("#src/libs/records.js");
@@ -1358,7 +1561,8 @@ describe("runRecordsCommand", () => {
         );
         expect(parsed).toEqual({
           error: "usage",
-          message: "Nothing to update: pass --title and/or --content.",
+          message:
+            "Nothing to update: pass --title, --content and/or --content-file.",
         });
         expect(updateRecord).not.toHaveBeenCalled();
         expect(console.log).not.toHaveBeenCalled();
