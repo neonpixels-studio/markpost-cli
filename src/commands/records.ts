@@ -87,8 +87,8 @@ none may be blank — pass a non-empty value):
   --content-file <path>  Read the new content from a file, or from stdin with "-"
                          (e.g. \`pbpaste | markpost records update <uuid> --content-file -\`).
                          Frontmatter and the mirrored heading are stripped, as
-                         in push. Cannot be combined with --content; an empty
-                         file is rejected
+                         in push; a title there is not applied (use --title).
+                         Cannot be combined with --content; an empty file is rejected
   --json                 Print the updated record as JSON instead of formatted text
 
 Delete options:
@@ -465,6 +465,18 @@ const isStdin = (contentFile: string): boolean =>
 const describeContentFile = (contentFile: string): string =>
   isStdin(contentFile) ? "stdin" : `"${contentFile}"`;
 
+const readContentFromPath = async (contentFile: string): Promise<string> => {
+  const stats = await stat(contentFile);
+
+  if (!stats.isFile() && !stats.isFIFO()) {
+    throw new Error(
+      `${describeContentFile(contentFile)} is not a regular file.`,
+    );
+  }
+
+  return readFile(contentFile, "utf-8");
+};
+
 const readContentFileText = async (
   contentFile: string,
   readInput: ReadInput,
@@ -473,35 +485,26 @@ const readContentFileText = async (
     return readInput();
   }
 
-  if ((await stat(contentFile)).isDirectory()) {
-    throw new Error(`"${contentFile}" is a directory, not a file.`);
+  try {
+    return await readContentFromPath(contentFile);
+  } catch (error) {
+    throw new Error(
+      `Could not read --content-file ${describeContentFile(contentFile)}: ${messageFromError(error)}`,
+      { cause: error },
+    );
   }
-
-  return readFile(contentFile, "utf-8");
 };
 
 // Loads --content-file (a path, or "-" for stdin) through the same text
 // handling push uses, so a synced vault file does not send its frontmatter
-// block or mirrored heading back as body text. Blank text is rejected, like a
-// blank --content, rather than silently clearing the record.
+// block or mirrored heading back as body text. A frontmatter title is not
+// applied: pass --title to rename. Blank text is rejected, like a blank
+// --content, rather than silently clearing the record.
 const loadContentFile = async (
   contentFile: string,
   readInput: ReadInput,
 ): Promise<string> => {
-  let text: string;
-
-  try {
-    text = await readContentFileText(contentFile, readInput);
-  } catch (error) {
-    if (isStdin(contentFile)) {
-      throw error;
-    }
-
-    throw new Error(
-      `Could not read --content-file "${contentFile}": ${messageFromError(error)}`,
-      { cause: error },
-    );
-  }
+  const text = await readContentFileText(contentFile, readInput);
 
   const { content } = parseNoteText(text);
 

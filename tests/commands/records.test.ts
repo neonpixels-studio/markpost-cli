@@ -1169,7 +1169,7 @@ describe("runRecordsCommand", () => {
 
         const updateRecord = await run(["--content-file", folder]);
 
-        await expectUsageError(updateRecord, "is a directory, not a file.");
+        await expectUsageError(updateRecord, "is not a regular file.");
       });
 
       it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
