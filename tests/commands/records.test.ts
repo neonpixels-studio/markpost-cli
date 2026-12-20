@@ -1084,7 +1084,12 @@ describe("runRecordsCommand", () => {
         return updateRecord;
       };
 
-      const expectUsageError = (updateRecord: unknown, message: string) => {
+      const expectUsageError = async (
+        updateRecord: unknown,
+        message: string,
+      ) => {
+        const { checkConfig } = await import("#src/libs/config.js");
+        expect(checkConfig).not.toHaveBeenCalled();
         expect(updateRecord).not.toHaveBeenCalled();
         expect(console.error).toHaveBeenCalledWith(
           expect.stringContaining(message),
@@ -1143,7 +1148,7 @@ describe("runRecordsCommand", () => {
           filePath,
         ]);
 
-        expectUsageError(
+        await expectUsageError(
           updateRecord,
           "--content and --content-file cannot be combined.",
         );
@@ -1155,7 +1160,7 @@ describe("runRecordsCommand", () => {
           join(directory, "nope.md"),
         ]);
 
-        expectUsageError(updateRecord, "Could not read --content-file");
+        await expectUsageError(updateRecord, "Could not read --content-file");
       });
 
       it("rejects a directory", async () => {
@@ -1164,7 +1169,7 @@ describe("runRecordsCommand", () => {
 
         const updateRecord = await run(["--content-file", folder]);
 
-        expectUsageError(updateRecord, "is a directory, not a file.");
+        await expectUsageError(updateRecord, "is a directory, not a file.");
       });
 
       it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -1175,7 +1180,7 @@ describe("runRecordsCommand", () => {
 
           const updateRecord = await run(["--content-file", filePath]);
 
-          expectUsageError(updateRecord, "Could not read --content-file");
+          await expectUsageError(updateRecord, "Could not read --content-file");
         },
       );
 
@@ -1185,7 +1190,7 @@ describe("runRecordsCommand", () => {
 
         const updateRecord = await run(["--content-file", filePath]);
 
-        expectUsageError(updateRecord, "has no content to update with.");
+        await expectUsageError(updateRecord, "has no content to update with.");
       });
 
       it("rejects a file holding only frontmatter", async () => {
@@ -1197,7 +1202,7 @@ describe("runRecordsCommand", () => {
 
         const updateRecord = await run(["--content-file", filePath]);
 
-        expectUsageError(updateRecord, "has no content to update with.");
+        await expectUsageError(updateRecord, "has no content to update with.");
       });
 
       it("rejects empty stdin", async () => {
@@ -1205,7 +1210,10 @@ describe("runRecordsCommand", () => {
           Promise.resolve("  \n"),
         );
 
-        expectUsageError(updateRecord, "stdin has no content to update with.");
+        await expectUsageError(
+          updateRecord,
+          "stdin has no content to update with.",
+        );
       });
 
       it("fails with push's message when stdin is an interactive terminal", async () => {
@@ -1220,7 +1228,7 @@ describe("runRecordsCommand", () => {
           readStdinText(terminal),
         );
 
-        expectUsageError(updateRecord, "Nothing piped to stdin.");
+        await expectUsageError(updateRecord, "Nothing piped to stdin.");
         expect(terminal.setEncoding).not.toHaveBeenCalled();
       });
 
@@ -1243,6 +1251,22 @@ describe("runRecordsCommand", () => {
         );
       });
 
+      it("reports a read failure as a JSON usage error with --json", async () => {
+        const updateRecord = await run([
+          "--content-file",
+          join(directory, "nope.md"),
+          "--json",
+        ]);
+
+        const parsed = JSON.parse(
+          vi.mocked(console.error).mock.calls[0][0] as string,
+        );
+        expect(parsed.error).toBe("usage");
+        expect(parsed.message).toContain("Could not read --content-file");
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(process.exitCode).toBe(1);
+      });
+
       it("rejects --content-file passed more than once", async () => {
         const updateRecord = await run([
           "--content-file",
@@ -1251,7 +1275,7 @@ describe("runRecordsCommand", () => {
           "b.md",
         ]);
 
-        expectUsageError(
+        await expectUsageError(
           updateRecord,
           "--content-file was given more than once.",
         );

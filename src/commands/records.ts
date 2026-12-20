@@ -89,7 +89,7 @@ none may be blank — pass a non-empty value):
                          Frontmatter and the mirrored heading are stripped, as
                          in push. Cannot be combined with --content; an empty
                          file is rejected
-  --json            Print the updated record as JSON instead of formatted text
+  --json                 Print the updated record as JSON instead of formatted text
 
 Delete options:
   --yes             Skip the confirmation prompt (required when not running in a
@@ -359,6 +359,9 @@ type UpdateRecordArgs = {
   contentFile?: string;
 };
 
+// UpdateRecordArgs once any --content-file has been read into `content`.
+type ResolvedUpdateArgs = Omit<UpdateRecordArgs, "contentFile">;
+
 // Rejects the pathological uuid values that would make updateRecord's request
 // URL resolve to a DIFFERENT markpost endpoint than the single-record one this
 // command is built for: `.` and `..` are dot-segments a URL parser collapses
@@ -456,11 +459,17 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
   return { uuid, title, content, contentFile };
 };
 
+const isStdin = (contentFile: string): boolean =>
+  contentFile === STDIN_ARGUMENT;
+
+const describeContentFile = (contentFile: string): string =>
+  isStdin(contentFile) ? "stdin" : `"${contentFile}"`;
+
 const readContentFileText = async (
   contentFile: string,
   readInput: ReadInput,
 ): Promise<string> => {
-  if (contentFile === STDIN_ARGUMENT) {
+  if (isStdin(contentFile)) {
     return readInput();
   }
 
@@ -484,7 +493,7 @@ const loadContentFile = async (
   try {
     text = await readContentFileText(contentFile, readInput);
   } catch (error) {
-    if (contentFile === STDIN_ARGUMENT) {
+    if (isStdin(contentFile)) {
       throw error;
     }
 
@@ -498,7 +507,7 @@ const loadContentFile = async (
 
   if (content.trim().length === 0) {
     throw new Error(
-      `--content-file ${contentFile === STDIN_ARGUMENT ? "stdin" : `"${contentFile}"`} has no content to update with.`,
+      `--content-file ${describeContentFile(contentFile)} has no content to update with.`,
     );
   }
 
@@ -509,7 +518,7 @@ const loadContentFile = async (
 const resolveUpdateContent = async (
   { uuid, title, content, contentFile }: UpdateRecordArgs,
   readInput: ReadInput,
-): Promise<UpdateRecordArgs> => {
+): Promise<ResolvedUpdateArgs> => {
   if (contentFile === undefined) {
     return { uuid, title, content };
   }
@@ -530,7 +539,7 @@ const resolveUpdateContent = async (
 // state honestly rather than claiming a transition that may not have
 // happened.
 const updateRecordAndReport = async (
-  { uuid, title, content }: UpdateRecordArgs,
+  { uuid, title, content }: ResolvedUpdateArgs,
   json: boolean,
 ): Promise<void> => {
   let updated: Record | null;
@@ -612,7 +621,7 @@ const runUpdateCommand = async (
 
   // Read the file or stdin before checkConfig, so an unreadable input fails as
   // a usage error without touching config or the network.
-  let resolvedArgs: UpdateRecordArgs;
+  let resolvedArgs: ResolvedUpdateArgs;
 
   try {
     resolvedArgs = await resolveUpdateContent(updateArgs, readInput);
