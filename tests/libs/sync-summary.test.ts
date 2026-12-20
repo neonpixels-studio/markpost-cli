@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSyncSummary,
   printSyncSummary,
+  recordDryRunPlan,
   recordThrownError,
   recordUnsettledAfterError,
   routeConsoleLogToStderr,
@@ -93,12 +94,34 @@ describe("sync summary", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it("reroutes console.log to console.error", () => {
+  it("reroutes console.log, info, and debug to console.error", () => {
+    const originalInfo = console.info;
+    const originalDebug = console.debug;
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
 
     routeConsoleLogToStderr();
     console.log("hello", 1);
+    console.info("info");
+    console.debug("debug");
+    console.info = originalInfo;
+    console.debug = originalDebug;
 
-    expect(error).toHaveBeenCalledWith("hello", 1);
+    expect(error.mock.calls).toEqual([["hello", 1], ["info"], ["debug"]]);
+  });
+
+  it("gives a dry-run refusal without a reason a message, not the path", () => {
+    const summary = createSyncSummary({ dryRun: true, pass: 1, json: true });
+
+    recordDryRunPlan(summary, {
+      writes: [],
+      skips: [],
+      refusals: [{ record: { uuid: "a" }, path: "../x.md" }],
+      autoDelete: true,
+      settingsOk: true,
+    });
+
+    expect(summary.failed).toEqual([
+      { uuid: "a", path: "../x.md", error: "Refused: unsafe output path" },
+    ]);
   });
 });

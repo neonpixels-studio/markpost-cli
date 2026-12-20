@@ -156,31 +156,35 @@ describe("markpost sync --json", () => {
     records = [firstRecord],
     settings = settingsWith(),
   }: { records?: Record[]; settings?: SettingsReadResult } = {}) => {
-    const records_ = await import("#src/libs/records.js");
-    const markdown = await import("#src/libs/markdown.js");
+    const recordsModule = await import("#src/libs/records.js");
+    const markdownModule = await import("#src/libs/markdown.js");
     const { fetchSettings } = await import("#src/libs/settings.js");
     const { default: yoctoSpinner } = await import("yocto-spinner");
 
     vi.mocked(yoctoSpinner).mockReturnValue(spinner);
     vi.mocked(fetchSettings).mockResolvedValue(settings);
-    vi.mocked(records_.fetchAllRecords).mockResolvedValue({
+    vi.mocked(recordsModule.fetchAllRecords).mockResolvedValue({
       ok: true,
       records,
       partial: false,
     });
-    vi.mocked(markdown.writeMarkdown).mockImplementation(
+    vi.mocked(markdownModule.writeMarkdown).mockImplementation(
       (record: Record) => `/mock/output/${record.uuid}.md`,
     );
-    vi.mocked(records_.deleteRecords).mockImplementation(async (uuids) => ({
-      meta: { deleted: uuids.length },
-      permanentlyFailed: false,
-    }));
-    vi.mocked(records_.markRecordsSynced).mockImplementation(async (items) => ({
-      outcomes: items.map(() => MARK_SYNCED),
-      abortReason: null,
-    }));
+    vi.mocked(recordsModule.deleteRecords).mockImplementation(
+      async (uuids) => ({
+        meta: { deleted: uuids.length },
+        permanentlyFailed: false,
+      }),
+    );
+    vi.mocked(recordsModule.markRecordsSynced).mockImplementation(
+      async (items) => ({
+        outcomes: items.map(() => MARK_SYNCED),
+        abortReason: null,
+      }),
+    );
 
-    return { ...records_, ...markdown };
+    return { ...recordsModule, ...markdownModule };
   };
 
   beforeEach(async () => {
@@ -250,6 +254,52 @@ describe("markpost sync --json", () => {
     expect(stdoutWrites).toHaveLength(1);
   });
 
+  it("lists a record whose changed server revision was dropped for a local edit as deferred", async () => {
+    const { writeMarkdown } = await arrange();
+    vi.mocked(writeMarkdown).mockImplementation(
+      (record, _strategy, _slugs, _frontmatter, _state, dropped) => {
+        dropped?.add(record.uuid);
+
+        return `/mock/output/${record.uuid}.md`;
+      },
+    );
+
+    await import("#src/index.js");
+
+    expect(summaries()[0]).toMatchObject({
+      deferred: [{ uuid: "uuid-1", path: "/mock/output/uuid-1.md" }],
+      written: [{ uuid: "uuid-1", path: "/mock/output/uuid-1.md" }],
+      deleted: [],
+      markedSynced: [],
+      unsettled: [],
+      problems: [],
+    });
+  });
+
+  it("reports a pass stopped before writing as stopped", async () => {
+    const { installSyncShutdown } = await import("#src/libs/sync-signals.js");
+    await arrange();
+    let calls = 0;
+    vi.mocked(installSyncShutdown).mockReturnValueOnce({
+      shouldStop: () => {
+        calls += 1;
+
+        return calls > 1;
+      },
+      expectsAnotherPass: () => false,
+      runPass: (pass: () => Promise<boolean>) => pass(),
+      dispose: () => {},
+    });
+
+    await import("#src/index.js");
+
+    expect(summaries()[0]).toMatchObject({
+      exitCode: 1,
+      problems: ["stopped"],
+      written: [],
+    });
+  });
+
   it("reports an empty sync as an empty, clean summary", async () => {
     await arrange({ records: [] });
 
@@ -297,6 +347,41 @@ describe("markpost sync --json", () => {
       written: [{ uuid: "uuid-1", path: "/mock/output/first.md" }],
       skipped: [{ uuid: "uuid-2", path: "/mock/output/second.md" }],
       deleted: [{ uuid: "uuid-1", path: "/mock/output/first.md" }],
+    });
+  });
+
+  it("plans markedSynced instead of deleted in a dry run when autoDelete is off", async () => {
+    process.argv = ["node", "index.js", "sync", "--dry-run", "--json"];
+    const { buildWritePreview } = await arrange({
+      settings: settingsWith({ autoDelete: false }),
+    });
+    vi.mocked(buildWritePreview).mockReturnValue([
+      { record: firstRecord, path: "/mock/output/first.md", action: "write" },
+    ]);
+
+    await import("#src/index.js");
+
+    expect(summaries()[0]).toMatchObject({
+      dryRun: true,
+      deleted: [],
+      markedSynced: [{ uuid: "uuid-1", path: "/mock/output/first.md" }],
+    });
+  });
+
+  it("plans nothing settled in a dry run when settings are unreadable", async () => {
+    process.argv = ["node", "index.js", "sync", "--dry-run", "--json"];
+    const { buildWritePreview } = await arrange({ settings: { ok: false } });
+    vi.mocked(buildWritePreview).mockReturnValue([
+      { record: firstRecord, path: "/mock/output/first.md", action: "write" },
+    ]);
+
+    await import("#src/index.js");
+
+    expect(summaries()[0]).toMatchObject({
+      problems: ["not_settled"],
+      deleted: [],
+      markedSynced: [],
+      unsettled: [{ uuid: "uuid-1", path: "/mock/output/first.md" }],
     });
   });
 
@@ -527,6 +612,22 @@ describe("markpost sync --json", () => {
     expect(stdoutWrites).toEqual([]);
     expect(fetchAllRecords).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
+  });
+
+  it("reports a lock that cannot be taken as a fetch_failed JSON failure", async () => {
+    const { acquireSyncLock } = await import("#src/libs/sync-lock.js");
+    await arrange();
+    vi.mocked(acquireSyncLock).mockImplementationOnce(() => {
+      throw new Error("EACCES: config directory is read-only");
+    });
+
+    await import("#src/index.js");
+
+    expect(JSON.parse(stderrLines()[0])).toMatchObject({
+      error: "fetch_failed",
+      reason: "sync_lock_unavailable",
+    });
+    expect(stdoutWrites).toEqual([]);
   });
 
   it("rejects unexpected arguments with a usage JSON failure", async () => {

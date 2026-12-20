@@ -84,6 +84,7 @@ import {
 import {
   createSyncSummary,
   printSyncSummary,
+  recordDeferred,
   recordDeleted,
   recordDryRunPlan,
   recordMarkedSynced,
@@ -1540,6 +1541,11 @@ async function runDefaultSync({
       processSeenSlugs,
       processWrittenState,
     );
+    recordWritePhase(summary, {
+      written: writtenRecords,
+      skipped: skippedRecords,
+      failed: failedRecords,
+    });
     reportWriteOutcome(spinner, writtenRecords.length, failedRecords.length);
     writtenRecords.forEach(({ filePath }) => {
       console.log(chalk.dim(`  -> ${filePath}`));
@@ -1564,13 +1570,8 @@ async function runDefaultSync({
     // safe to settle.
     const { settleable: settleableRecords, deferred: deferredRecords } =
       partitionDeferredRecords(writtenRecords, droppedServerChangeUuids);
+    recordDeferred(summary, deferredRecords);
     reportDeferredServerChanges(deferredRecords);
-    recordWritePhase(summary, {
-      written: writtenRecords,
-      deferred: deferredRecords,
-      skipped: skippedRecords,
-      failed: failedRecords,
-    });
 
     // Settings unreadable: autoDelete is forced off above and we don't know
     // the user's real preference, so mutate nothing on the server. Marking

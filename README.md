@@ -189,13 +189,17 @@ change, and output without `--json` is unchanged.
   `markedSynced` what would be settled, and `failed` the records the real sync
   would refuse.
 - `pass`: the pass number within this process, starting at 1.
-- `exitCode`: the process exit code as of the end of this pass.
+- `exitCode`: the process exit code as of the end of this pass. With `autoSync`
+  repeating, it stays non-zero after a failed pass until the records that pass
+  left unsettled are confirmed settled, so read `problems` for what this pass did.
 - `written`, `skipped`, `deferred`, `deleted`, `markedSynced`, `unsettled`:
   records as `{ uuid, path }`. `path` is the file written, and is absent where
-  there is none (a record skipped by the `skip` strategy). `deferred` records
+  there is none (a record skipped by the `skip` strategy; in a dry run a
+  skipped record carries the path it would have collided with). `deferred` records
   were written but left on the server on purpose, because the server copy
   changed while your local file has edits.
-- `failed`: records that could not be written, as `{ uuid, error }`.
+- `failed`: records that could not be written, as `{ uuid, error }` (a dry run
+  adds the offending `path`).
 - `unsettled`: records written to disk whose delete or mark-synced step did not
   succeed, so they are still pending on the server. When a delete reports a
   wrong count the server does not say which records survived, so every

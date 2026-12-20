@@ -26,6 +26,8 @@ export type SyncProblem =
 export type SyncEntry = { uuid: string; path?: string };
 export type SyncFailureEntry = SyncEntry & { error: string };
 
+const DRY_RUN_REFUSED_MESSAGE = "Refused: unsafe output path";
+
 type WrittenLike = { record: Pick<Record, "uuid">; filePath: string };
 
 export type SyncSummary = {
@@ -88,13 +90,11 @@ export const recordWritePhase = (
   summary: SyncSummary,
   phase: {
     written: WrittenLike[];
-    deferred: WrittenLike[];
     skipped: Pick<Record, "uuid">[];
     failed: { record: Pick<Record, "uuid">; error: unknown }[];
   },
 ): void => {
   summary.written = toSyncEntries(phase.written);
-  summary.deferred = toSyncEntries(phase.deferred);
   summary.skipped = phase.skipped.map(({ uuid }) => ({ uuid }));
   summary.failed = phase.failed.map(({ record, error }) => ({
     uuid: record.uuid,
@@ -104,6 +104,13 @@ export const recordWritePhase = (
   if (phase.failed.length > 0) {
     recordProblem(summary, SYNC_PROBLEM_WRITE_FAILED);
   }
+};
+
+export const recordDeferred = (
+  summary: SyncSummary,
+  records: WrittenLike[],
+): void => {
+  summary.deferred = toSyncEntries(records);
 };
 
 export const recordDeleted = (
@@ -162,6 +169,19 @@ export const recordThrownError = (
   recordUnsettledAfterError(summary);
 };
 
+const recordDryRunUnsettled = (
+  summary: SyncSummary,
+  entries: SyncEntry[],
+): void => {
+  summary.unsettled = entries;
+
+  if (entries.length === 0) {
+    return;
+  }
+
+  recordProblem(summary, SYNC_PROBLEM_NOT_SETTLED);
+};
+
 type DryRunPreview = {
   record: Pick<Record, "uuid">;
   path: string;
@@ -188,7 +208,7 @@ export const recordDryRunPlan = (
   summary.failed = plan.refusals.map(({ record, path, reason }) => ({
     uuid: record.uuid,
     path,
-    error: reason ?? path,
+    error: reason ?? DRY_RUN_REFUSED_MESSAGE,
   }));
 
   if (plan.refusals.length > 0) {
@@ -196,12 +216,7 @@ export const recordDryRunPlan = (
   }
 
   if (!plan.settingsOk) {
-    summary.unsettled = toEntries(plan.writes);
-
-    if (summary.unsettled.length > 0) {
-      recordProblem(summary, SYNC_PROBLEM_NOT_SETTLED);
-    }
-
+    recordDryRunUnsettled(summary, toEntries(plan.writes));
     return;
   }
 
@@ -244,5 +259,9 @@ export const printSyncSummary = (
 // Reroutes console.log to stderr for the rest of the process, so progress
 // lines and warnings never share stdout with the summary.
 export const routeConsoleLogToStderr = (): void => {
-  console.log = (...args: unknown[]) => console.error(...args);
+  const toStderr = (...args: unknown[]) => console.error(...args);
+
+  console.log = toStderr;
+  console.info = toStderr;
+  console.debug = toStderr;
 };
