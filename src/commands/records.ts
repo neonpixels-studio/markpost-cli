@@ -87,7 +87,7 @@ none may be blank — pass a non-empty value):
   --content-file <path>  Read the new content from a file, or from stdin with "-"
                          (e.g. \`pbpaste | markpost records update <uuid> --content-file -\`).
                          Frontmatter and the mirrored heading are stripped, as
-                         in push; a title there is not applied (use --title).
+                         in push; a title or tags there are not applied (use --title).
                          Cannot be combined with --content; an empty file is rejected
   --json                 Print the updated record as JSON instead of formatted text
 
@@ -98,9 +98,13 @@ Delete options:
 
 ${DELETIONS_USAGE}`;
 
+const UPDATE_STDIN_TTY_ERROR =
+  "Nothing piped to stdin. Pipe the content in (e.g. `pbpaste | markpost records update <uuid> --content-file -`) or pass a file path.";
+
 export const runRecordsCommand = async (
   args: string[],
-  readInput: ReadInput = readStdinText,
+  readInput: ReadInput = () =>
+    readStdinText(process.stdin, UPDATE_STDIN_TTY_ERROR),
 ): Promise<void> => {
   // Read `--json` straight from argv so every failure below is rendered in
   // whichever contract the caller asked for, even one thrown before parsing.

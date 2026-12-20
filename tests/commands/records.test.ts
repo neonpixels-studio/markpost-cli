@@ -1071,7 +1071,7 @@ describe("runRecordsCommand", () => {
 
       const run = async (
         extraArgs: string[],
-        readInput: () => Promise<string> = () => Promise.resolve(""),
+        readInput?: () => Promise<string>,
       ) => {
         const { updateRecord } = await import("#src/libs/records.js");
         const { checkConfig } = await import("#src/libs/config.js");
@@ -1169,7 +1169,7 @@ describe("runRecordsCommand", () => {
 
         const updateRecord = await run(["--content-file", folder]);
 
-        await expectUsageError(updateRecord, "is not a regular file.");
+        await expectUsageError(updateRecord, "not a regular file");
       });
 
       it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -1216,20 +1216,30 @@ describe("runRecordsCommand", () => {
         );
       });
 
-      it("fails with push's message when stdin is an interactive terminal", async () => {
-        const { readStdinText } = await import("#src/libs/stdin.js");
-        const terminal = {
-          isTTY: true,
-          setEncoding: vi.fn(),
-          [Symbol.asyncIterator]: vi.fn(),
-        };
-
-        const updateRecord = await run(["--content-file", "-"], () =>
-          readStdinText(terminal),
+      it("fails fast with an update-specific message when stdin is an interactive terminal", async () => {
+        const original = Object.getOwnPropertyDescriptor(
+          process.stdin,
+          "isTTY",
         );
+        Object.defineProperty(process.stdin, "isTTY", {
+          value: true,
+          configurable: true,
+        });
 
-        await expectUsageError(updateRecord, "Nothing piped to stdin.");
-        expect(terminal.setEncoding).not.toHaveBeenCalled();
+        try {
+          const updateRecord = await run(["--content-file", "-"]);
+
+          await expectUsageError(
+            updateRecord,
+            "Nothing piped to stdin. Pipe the content in (e.g. `pbpaste | markpost records update <uuid> --content-file -`)",
+          );
+        } finally {
+          if (original) {
+            Object.defineProperty(process.stdin, "isTTY", original);
+          } else {
+            delete (process.stdin as { isTTY?: boolean }).isTTY;
+          }
+        }
       });
 
       it("works together with --title and --json", async () => {
