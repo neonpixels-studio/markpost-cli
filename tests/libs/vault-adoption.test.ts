@@ -54,6 +54,9 @@ describe("normalizeRootPath", () => {
     expect(normalizeRootPath("/Old/Vault", "linux")).not.toBe(
       normalizeRootPath("/old/vault", "linux"),
     );
+    expect(normalizeRootPath("/old\\vault", "linux")).not.toBe(
+      normalizeRootPath("/old/vault", "linux"),
+    );
   });
 });
 
@@ -166,9 +169,9 @@ describe("planAdoption", () => {
       const entries = { [UUID_A]: entry("a.md", "alpha", join(locked, "Old")) };
 
       try {
-        expect(() =>
-          planAdoption(join(locked, "Old"), vault, entries),
-        ).toThrow();
+        expect(() => planAdoption(join(locked, "Old"), vault, entries)).toThrow(
+          /Cannot adopt .* it cannot be inspected/,
+        );
       } finally {
         chmodSync(locked, 0o700);
       }
@@ -201,6 +204,16 @@ describe("planAdoption", () => {
       /no ledger entry was recorded under it/,
     );
     expect(() => planAdoption(oldRoot, vault, {})).toThrow(/no ledger entry/);
+  });
+
+  it("names the recorded directories that are gone when nothing matches", () => {
+    const entries = {
+      [UUID_A]: entry("a.md", "alpha", join(scratch, "Recorded")),
+    };
+
+    expect(() => planAdoption(join(scratch, "Typo"), vault, entries)).toThrow(
+      /no longer exist: .*Recorded/,
+    );
   });
 
   it("does not adopt a sub-directory or a parent of the recorded root", () => {

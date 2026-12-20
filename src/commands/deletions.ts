@@ -74,12 +74,20 @@ type DeletionsArgs = {
   since?: string;
 };
 
-const parseAdoptRoot = (value: string | undefined): string | undefined => {
-  if (value !== undefined && value.trim() === "") {
+const parseAdoptRoot = (values: string[] | undefined): string | undefined => {
+  if (values === undefined) {
+    return undefined;
+  }
+
+  if (values.length > 1) {
+    throw new Error("--adopt-root can only be given once.");
+  }
+
+  if (values[0].trim() === "") {
     throw new Error("--adopt-root needs the old vault directory.");
   }
 
-  return value;
+  return values[0];
 };
 
 const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
@@ -89,7 +97,7 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
     options: {
       apply: { type: "boolean" },
       "forget-unlocated": { type: "boolean" },
-      "adopt-root": { type: "string" },
+      "adopt-root": { type: "string", multiple: true },
       since: { type: "string" },
       json: { type: "boolean" },
     },
@@ -192,12 +200,15 @@ const rerunSince = (
   return since ?? earliestDeletion(tombstones) ?? "<time of the deletion>";
 };
 
+// PowerShell also treats the typographic single quotes as quote characters.
+const POWERSHELL_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
+
 // Single quotes stop a POSIX shell and PowerShell from expanding `$` and
 // backticks in the path; they differ only in how an embedded quote is escaped.
 // (cmd.exe does not honor them: the path is also printed in the report above.)
 const shellQuote = (value: string): string => {
   if (process.platform === "win32") {
-    return `'${value.replaceAll("'", "''")}'`;
+    return `'${value.replace(POWERSHELL_QUOTES, "$&$&")}'`;
   }
 
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -205,9 +216,9 @@ const shellQuote = (value: string): string => {
 
 // Only runs once files are already handled, so an unreadable root counts as
 // "not known to be gone" instead of failing the report.
-const isGoneRoot = (item: AppliedItem): boolean => {
+const isGoneRoot = (root: string): boolean => {
   try {
-    return item.root !== undefined && isMissingPath(item.root);
+    return isMissingPath(root);
   } catch {
     return false;
   }
@@ -236,11 +247,10 @@ const movedRootNote = (
   const roots = [
     ...new Set(
       items
-        .filter(({ outcome }) => outcome === "elsewhere")
-        .filter(isGoneRoot)
+        .filter(({ outcome, root }) => outcome === "elsewhere" && root)
         .map(({ root }) => root as string),
     ),
-  ];
+  ].filter(isGoneRoot);
 
   if (roots.length === 0) {
     return undefined;
@@ -249,11 +259,11 @@ const movedRootNote = (
   const commands = roots
     .map(
       (root) =>
-        `--adopt-root ${shellQuote(sanitizeForTerminal(root))} --apply --since ${rerun}`,
+        `--adopt-root ${shellQuote(sanitizeForTerminal(root))} --since ${rerun}`,
     )
     .join(" or ");
 
-  return `If the old output directory no longer exists because it was moved or renamed to the current one, re-run with ${commands} to adopt its entries and prune them. If it is on a drive that is not mounted, mount it and switch back instead: adopting re-points the entries at the current directory for good.`;
+  return `If the old output directory no longer exists because it was moved or renamed to the current one, re-run with ${commands} to preview adopting its entries, then add --apply to adopt and prune them. If it is on a drive that is not mounted, mount it and switch back instead: adopting re-points the entries at the current directory for good.`;
 };
 
 const keptUnlocatedNote = (
@@ -276,7 +286,7 @@ const adoptionLine = (
   }
 
   const outcome = apply
-    ? "saved under the current output directory"
+    ? "saved under the current output directory. Files for deletions before the recorded sync point are only pruned when --since reaches back to them"
     : "not saved: re-run with --apply to save them";
 
   return `Adopting ${adoption.count} ledger entr${adoption.count === 1 ? "y" : "ies"} recorded under ${sanitizeForTerminal(adoption.from)} (${outcome}).`;

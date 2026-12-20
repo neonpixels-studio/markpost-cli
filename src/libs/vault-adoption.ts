@@ -89,8 +89,49 @@ const isCurrentVault = (
   );
 };
 
+const MAX_LISTED_ROOTS = 5;
+
+// Directories the ledger remembers that are gone now, so a path typed in the
+// wrong spelling (letter case on a case-insensitive file system) can be fixed.
+const recordedRootsHint = (entries: Entries): string => {
+  const roots = [
+    ...new Set(
+      Object.values(entries)
+        .map(({ root }) => root)
+        .filter((root): root is string => root !== undefined),
+    ),
+  ]
+    .filter(isMissingQuietly)
+    .slice(0, MAX_LISTED_ROOTS);
+
+  if (roots.length === 0) {
+    return "";
+  }
+
+  return `; recorded directories that no longer exist: ${roots.join(", ")}`;
+};
+
+const isMissingQuietly = (path: string): boolean => {
+  try {
+    return isMissingPath(path);
+  } catch {
+    return false;
+  }
+};
+
 const refuse = (oldRoot: string, reason: string): never => {
   throw new Error(`Cannot adopt "${oldRoot}": ${reason}.`);
+};
+
+const isMissingOrRefuse = (oldRoot: string): boolean => {
+  try {
+    return isMissingPath(absoluteTypedPath(oldRoot));
+  } catch (error) {
+    return refuse(
+      oldRoot,
+      `it cannot be inspected (${(error as Error).message})`,
+    );
+  }
 };
 
 // Treats the ledger entries recorded under a vault directory that no longer
@@ -108,7 +149,7 @@ export const planAdoption = (
     refuse(oldRoot, "it is the current output directory");
   }
 
-  if (!isMissingPath(absoluteTypedPath(oldRoot))) {
+  if (!isMissingOrRefuse(oldRoot)) {
     refuse(
       oldRoot,
       "it still exists on disk, so it may be a vault in use; only a directory that was moved or renamed can be adopted",
@@ -118,7 +159,10 @@ export const planAdoption = (
   const matching = entriesUnderRoot(entries, oldKeys);
 
   if (Object.keys(matching).length === 0) {
-    refuse(oldRoot, "no ledger entry was recorded under it");
+    refuse(
+      oldRoot,
+      `no ledger entry was recorded under it${recordedRootsHint(entries)}`,
+    );
   }
 
   return {

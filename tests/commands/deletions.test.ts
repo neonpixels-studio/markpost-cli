@@ -626,6 +626,15 @@ describe("records deletions", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("rejects a repeated flag", async () => {
+      await run("--adopt-root", "/a", "--adopt-root", "/b");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("--adopt-root can only be given once"),
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
     it("rejects an empty value", async () => {
       await run("--adopt-root", " ");
 
@@ -670,7 +679,7 @@ describe("records deletions", () => {
 
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining(
-          "--adopt-root '/gone/it'\\''s vault' --apply --since 2026-11-17T00:00:00Z",
+          "--adopt-root '/gone/it'\\''s vault' --since 2026-11-17T00:00:00Z",
         ),
       );
       expect(console.log).toHaveBeenCalledWith(
@@ -716,7 +725,7 @@ describe("records deletions", () => {
     it("quotes the path for PowerShell on Windows", async () => {
       const platform = Object.getOwnPropertyDescriptor(process, "platform");
       Object.defineProperty(process, "platform", { value: "win32" });
-      await planWith("C:\\Users\\me\\$notes it's");
+      await planWith("C:\\Users\\me\\$notes it's \u2019s");
 
       try {
         await run("--apply");
@@ -725,7 +734,9 @@ describe("records deletions", () => {
       }
 
       expect(console.log).toHaveBeenCalledWith(
-        expect.stringContaining("--adopt-root 'C:\\Users\\me\\$notes it''s'"),
+        expect.stringContaining(
+          "--adopt-root 'C:\\Users\\me\\$notes it''s \u2019\u2019s'",
+        ),
       );
     });
 
