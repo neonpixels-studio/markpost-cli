@@ -24,6 +24,7 @@ import {
   WritePreview,
   WrittenRecordState,
 } from "#src/libs/markdown.js";
+import { installBrokenPipeHandler } from "#src/libs/broken-pipe.js";
 import { fetchSettings, SettingsReadResult } from "#src/libs/settings.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
 import { runPushCommand, USAGE as PUSH_USAGE } from "#src/commands/push.js";
@@ -541,6 +542,8 @@ function printAuthFailureNotice(): void {
 
   console.error(chalk.yellow(AUTH_FAILURE_NOTICE));
 }
+
+installBrokenPipeHandler();
 
 await dispatch();
 printAuthFailureNotice();
