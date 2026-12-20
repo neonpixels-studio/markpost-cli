@@ -567,6 +567,32 @@ describe("records deletions", () => {
       ).toBeLessThan(vi.mocked(applyPrune).mock.invocationCallOrder[0]);
     });
 
+    it("refuses a bad flag before it reads the feed", async () => {
+      const { planAdoption } = await import("#src/libs/vault-adoption.js");
+      const { fetchDeletionFeed } = await import("#src/libs/deletions.js");
+      vi.mocked(planAdoption).mockImplementation(() => {
+        throw new Error("refused");
+      });
+
+      await run("--adopt-root", "/old/vault");
+
+      expect(fetchDeletionFeed).not.toHaveBeenCalled();
+    });
+
+    it("saves and reports the adoption together under --json --apply", async () => {
+      await mockAdoption();
+      const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+
+      await run("--json", "--apply", "--adopt-root", "/old/vault");
+
+      const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
+      expect(recordLedgerEntries).toHaveBeenCalledWith(adopted);
+      expect(printed).toMatchObject({
+        applied: true,
+        adopted: { from: "/old/vault", count: 1 },
+      });
+    });
+
     it("removes nothing when the adoption is refused", async () => {
       const { planAdoption } = await import("#src/libs/vault-adoption.js");
       const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
@@ -671,6 +697,37 @@ describe("records deletions", () => {
         expect(process.exitCode).toBeUndefined();
       },
     );
+
+    it("lists one command per vanished directory", async () => {
+      const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+      const items = [elsewhereItem("/gone/one"), elsewhereItem("/gone/two")];
+      vi.mocked(planPrune).mockReturnValue({ items, untrackedCount: 0 });
+      vi.mocked(applyPrune).mockReturnValue({ items, failures: [] });
+
+      await run("--apply");
+
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /--adopt-root '\/gone\/one' .* or --adopt-root '\/gone\/two'/,
+        ),
+      );
+    });
+
+    it("quotes the path for PowerShell on Windows", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "win32" });
+      await planWith("C:\\Users\\me\\$notes it's");
+
+      try {
+        await run("--apply");
+      } finally {
+        Object.defineProperty(process, "platform", platform!);
+      }
+
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("--adopt-root 'C:\\Users\\me\\$notes it''s'"),
+      );
+    });
 
     it("keeps the switch-back advice while the old directory still exists", async () => {
       await planWith(tmpdir());

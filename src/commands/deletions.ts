@@ -192,11 +192,12 @@ const rerunSince = (
   return since ?? earliestDeletion(tombstones) ?? "<time of the deletion>";
 };
 
-// A POSIX shell takes single quotes; cmd.exe and PowerShell take double quotes
-// (a Windows path cannot contain one).
+// Single quotes stop a POSIX shell and PowerShell from expanding `$` and
+// backticks in the path; they differ only in how an embedded quote is escaped.
+// (cmd.exe does not honor them: the path is also printed in the report above.)
 const shellQuote = (value: string): string => {
   if (process.platform === "win32") {
-    return `"${value}"`;
+    return `'${value.replaceAll("'", "''")}'`;
   }
 
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -424,13 +425,14 @@ const planForVault = (
   feed: DeletionFeed,
   vault: string,
   adoption: Adoption | undefined,
+  ledger: ReturnType<typeof getLedgerEntries>,
 ): PrunePlan => {
   if (!adoption) {
     return planPrune(feed.tombstones, vault);
   }
 
   return planPrune(feed.tombstones, vault, {
-    ...getLedgerEntries(),
+    ...ledger,
     ...adoption.entries,
   });
 };
@@ -450,12 +452,15 @@ const runDeletions = async (
   const startedAt = Date.now();
   const storedSince = getLastDeletionSync();
   const since = explicitSince ?? storedSince;
-  const feed = await fetchDeletionFeed(since);
   const vault = requireExistingOutputDirectory();
+  const ledger = adoptRoot ? getLedgerEntries() : {};
+
+  // Refused before the feed is read, so a bad flag fails offline too.
   const adoption = adoptRoot
-    ? planAdoption(adoptRoot, vault, getLedgerEntries())
+    ? planAdoption(adoptRoot, vault, ledger)
     : undefined;
-  const plan = planForVault(feed, vault, adoption);
+  const feed = await fetchDeletionFeed(since);
+  const plan = planForVault(feed, vault, adoption, ledger);
 
   saveAdoption(adoption, apply);
 

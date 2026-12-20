@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -155,6 +156,24 @@ describe("planAdoption", () => {
     symlinkSync(join(scratch, "nowhere"), oldRoot);
     expect(() => planAdoption(oldRoot, vault, entries)).toThrow(/still exists/);
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "refuses a path it cannot inspect instead of assuming it is gone",
+    () => {
+      const locked = join(scratch, "Locked");
+      mkdirSync(locked);
+      chmodSync(locked, 0o000);
+      const entries = { [UUID_A]: entry("a.md", "alpha", join(locked, "Old")) };
+
+      try {
+        expect(() =>
+          planAdoption(join(locked, "Old"), vault, entries),
+        ).toThrow();
+      } finally {
+        chmodSync(locked, 0o700);
+      }
+    },
+  );
 
   it("refuses the current vault, however it is spelled", () => {
     const link = join(scratch, "link");

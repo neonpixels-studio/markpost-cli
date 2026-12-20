@@ -45,22 +45,28 @@ const resolveThroughExistingParent = (absolutePath: string): string => {
   try {
     return realpathSync.native(absolutePath);
   } catch {
-    const parent = dirname(absolutePath);
-
-    if (parent === absolutePath) {
-      return absolutePath;
-    }
-
-    return join(resolveThroughExistingParent(parent), basename(absolutePath));
+    return resolveViaParent(absolutePath);
   }
 };
 
-const spellingsOf = (root: string): Set<string> => {
-  const absolutePath = resolve(expandHomeDirectory(root, homedir));
+const resolveViaParent = (absolutePath: string): string => {
+  const parent = dirname(absolutePath);
 
+  if (parent === absolutePath) {
+    return absolutePath;
+  }
+
+  return join(resolveThroughExistingParent(parent), basename(absolutePath));
+};
+
+const absoluteTypedPath = (typed: string): string => {
+  return resolve(expandHomeDirectory(typed, homedir));
+};
+
+const spellingsOf = (root: string): Set<string> => {
   return new Set([
     normalizeRootPath(root),
-    normalizeRootPath(resolveThroughExistingParent(absolutePath)),
+    normalizeRootPath(resolveThroughExistingParent(absoluteTypedPath(root))),
   ]);
 };
 
@@ -70,6 +76,16 @@ const entriesUnderRoot = (entries: Entries, rootKeys: Set<string>): Entries => {
       ([, entry]) =>
         entry.root !== undefined && rootKeys.has(normalizeRootPath(entry.root)),
     ),
+  );
+};
+
+const isCurrentVault = (
+  oldKeys: Set<string>,
+  vault: string,
+  newRoot: string,
+): boolean => {
+  return [...spellingsOf(vault), ...spellingsOf(newRoot)].some((key) =>
+    oldKeys.has(key),
   );
 };
 
@@ -88,15 +104,11 @@ export const planAdoption = (
   const oldKeys = spellingsOf(oldRoot);
   const newRoot = resolveVaultRoot(vault);
 
-  if (
-    [...spellingsOf(vault), ...spellingsOf(newRoot)].some((key) =>
-      oldKeys.has(key),
-    )
-  ) {
+  if (isCurrentVault(oldKeys, vault, newRoot)) {
     refuse(oldRoot, "it is the current output directory");
   }
 
-  if (!isMissingPath(resolve(expandHomeDirectory(oldRoot, homedir)))) {
+  if (!isMissingPath(absoluteTypedPath(oldRoot))) {
     refuse(
       oldRoot,
       "it still exists on disk, so it may be a vault in use; only a directory that was moved or renamed can be adopted",
