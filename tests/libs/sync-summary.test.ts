@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createSyncSummary,
   printSyncSummary,
+  markFetching,
+  markStarted,
   recordDryRunPlan,
   recordThrownError,
   recordUnsettledAfterError,
@@ -60,13 +62,22 @@ describe("sync summary", () => {
     recordThrownError(summary, "plain string");
 
     expect(summary.error).toBe("plain string");
+    expect([...summary.problems]).toEqual(["error"]);
+  });
+
+  it("adds fetch_failed only for a throw during the fetch", () => {
+    const summary = createSyncSummary({ dryRun: false, pass: 1, json: true });
+    markFetching(summary);
+
+    recordThrownError(summary, new Error("401"));
+
     expect([...summary.problems]).toEqual(["fetch_failed", "error"]);
   });
 
   it("writes one compact line to stdout, escaping DEL and C1 controls", () => {
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const summary = createSyncSummary({ dryRun: false, pass: 1, json: true });
-    summary.started = true;
+    markStarted(summary);
     summary.written = [{ uuid: "a\u007f", path: "/a\u0085.md" }];
 
     printSyncSummary(summary, 0);
@@ -81,7 +92,7 @@ describe("sync summary", () => {
   it("prints nothing when json is off or the pass never started", () => {
     const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
     const quiet = createSyncSummary({ dryRun: false, pass: 1, json: false });
-    quiet.started = true;
+    markStarted(quiet);
     const notStarted = createSyncSummary({
       dryRun: false,
       pass: 1,

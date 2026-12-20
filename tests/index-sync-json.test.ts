@@ -600,7 +600,7 @@ describe("markpost sync --json", () => {
     expect(summaries().map((summary) => summary.pass)).toEqual([1, 2]);
   });
 
-  it("follows the JSON failure contract when config is missing, printing no summary", async () => {
+  it("passes the json flag to the config check and prints no summary when config is missing", async () => {
     const { checkConfig } = await import("#src/libs/config.js");
     vi.mocked(checkConfig).mockResolvedValue(false);
     await arrange();
@@ -609,6 +609,27 @@ describe("markpost sync --json", () => {
 
     expect(checkConfig).toHaveBeenCalledWith(true);
     expect(stdoutWrites).toEqual([]);
+  });
+
+  it("reports a throw before the config check finished as a JSON failure on stderr", async () => {
+    const { checkConfig } = await import("#src/libs/config.js");
+    vi.mocked(checkConfig).mockRejectedValue(
+      new Error("config file is corrupt"),
+    );
+    await arrange();
+
+    await import("#src/index.js");
+
+    expect(stdoutWrites).toEqual([]);
+    expect(
+      stderrLines().map((line) => line.startsWith("{") && JSON.parse(line)),
+    ).toContainEqual(
+      expect.objectContaining({
+        error: "fetch_failed",
+        message: "config file is corrupt",
+      }),
+    );
+    expect(process.exitCode).toBe(1);
   });
 
   it("reports a held lock as a fetch_failed JSON failure on stderr and prints no summary", async () => {

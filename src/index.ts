@@ -85,6 +85,9 @@ import {
   createSyncSummary,
   printSyncSummary,
   recordDeferred,
+  markFetched,
+  markFetching,
+  markStarted,
   recordDeleted,
   recordDryRunPlan,
   recordMarkedSynced,
@@ -92,6 +95,7 @@ import {
   recordThrownError,
   recordUnsettled,
   recordWritePhase,
+  reportFailureBeforeStart,
   routeConsoleLogToStderr,
   SYNC_PROBLEM_FETCH_FAILED,
   SYNC_PROBLEM_PARTIAL_READ,
@@ -1377,7 +1381,7 @@ async function runDefaultSync({
       return false;
     }
 
-    summary.started = true;
+    markStarted(summary);
 
     // Read settings up front so both write and delete honor the user's
     // markpost preferences. A failed read (`ok: false`) still writes (suffix
@@ -1440,8 +1444,9 @@ async function runDefaultSync({
     // `-2`/`-3` duplicates. The mark-synced step below moves each written
     // record out of `pending` so the next run skips it.
     spinner.start("Fetching records...");
+    markFetching(summary);
     const recordsResult = await fetchAllRecords({ status: PENDING_STATUS });
-    summary.fetched = true;
+    markFetched(summary);
 
     // A failed fetch must fail loud: reporting "No new records" and exiting 0
     // on a network/auth error silently masks a broken sync in cron. An empty
@@ -1692,6 +1697,7 @@ async function runDefaultSync({
   } catch (error) {
     process.exitCode = 1;
     recordThrownError(summary, error);
+    reportFailureBeforeStart(summary, error);
 
     // A systemic API failure (expired/invalid token, rate limit, 5xx) doomed
     // the whole read. Route the classified, actionable detail (e.g. "run

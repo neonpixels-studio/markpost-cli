@@ -1,4 +1,8 @@
-import { toJsonLine } from "#src/libs/output.js";
+import {
+  JSON_ERROR_FETCH_FAILED,
+  printJsonError,
+  toJsonLine,
+} from "#src/libs/output.js";
 import { messageFromError } from "#src/libs/errors.js";
 import type { Record } from "#src/types/records.types.js";
 
@@ -38,7 +42,8 @@ export type SyncSummary = {
   // False until the config check passed: a failure before that point follows
   // the JSON failure contract on stderr and prints no summary.
   started: boolean;
-  // True once the fetch resolved; a throw before that is a fetch failure.
+  // A throw while `fetching` and not yet `fetched` is a fetch failure.
+  fetching: boolean;
   fetched: boolean;
   problems: Set<SyncProblem>;
   error: string | null;
@@ -64,6 +69,7 @@ export const createSyncSummary = ({
   pass,
   json,
   started: false,
+  fetching: false,
   fetched: false,
   problems: new Set(),
   error: null,
@@ -81,6 +87,31 @@ const toSyncEntries = (records: WrittenLike[]): SyncEntry[] =>
     uuid: record.uuid,
     path: filePath,
   }));
+
+export const markStarted = (summary: SyncSummary): void => {
+  summary.started = true;
+};
+
+export const markFetching = (summary: SyncSummary): void => {
+  summary.fetching = true;
+};
+
+export const markFetched = (summary: SyncSummary): void => {
+  summary.fetched = true;
+};
+
+// A throw before the config check finished means no summary will print, so a
+// `--json` run reports it in the JSON failure contract instead.
+export const reportFailureBeforeStart = (
+  summary: SyncSummary,
+  error: unknown,
+): void => {
+  if (!summary.json || summary.started) {
+    return;
+  }
+
+  printJsonError(JSON_ERROR_FETCH_FAILED, messageFromError(error));
+};
 
 export const recordProblem = (
   summary: SyncSummary,
@@ -167,7 +198,7 @@ export const recordThrownError = (
   summary: SyncSummary,
   error: unknown,
 ): void => {
-  if (!summary.fetched) {
+  if (summary.fetching && !summary.fetched) {
     recordProblem(summary, SYNC_PROBLEM_FETCH_FAILED);
   }
 
