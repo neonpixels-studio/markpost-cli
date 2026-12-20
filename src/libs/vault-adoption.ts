@@ -34,7 +34,7 @@ export const normalizeRootPath = (
 // True only for a path that is certainly absent. Any other failure (a
 // permission error, a file where a parent directory should be) throws, so an
 // unreadable path is refused rather than assumed gone.
-export const isMissingPath = (path: string): boolean => {
+const isMissingPath = (path: string): boolean => {
   return lstatSync(path, { throwIfNoEntry: false }) === undefined;
 };
 
@@ -111,7 +111,8 @@ const recordedRootsHint = (entries: Entries): string => {
   return `; recorded directories that no longer exist: ${roots.join(", ")}`;
 };
 
-const isMissingQuietly = (path: string): boolean => {
+// An unreadable path counts as "not known to be gone".
+export const isMissingQuietly = (path: string): boolean => {
   try {
     return isMissingPath(path);
   } catch {

@@ -22,7 +22,7 @@ import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { parseOrFailWithUsage } from "#src/libs/usage.js";
 import {
   Adoption,
-  isMissingPath,
+  isMissingQuietly,
   planAdoption,
 } from "#src/libs/vault-adoption.js";
 import {
@@ -214,16 +214,6 @@ const shellQuote = (value: string): string => {
   return `'${value.replaceAll("'", "'\\''")}'`;
 };
 
-// Only runs once files are already handled, so an unreadable root counts as
-// "not known to be gone" instead of failing the report.
-const isGoneRoot = (root: string): boolean => {
-  try {
-    return isMissingPath(root);
-  } catch {
-    return false;
-  }
-};
-
 const keptElsewhereNote = (
   items: AppliedItem[],
   rerun: string,
@@ -250,7 +240,11 @@ const movedRootNote = (
         .filter(({ outcome, root }) => outcome === "elsewhere" && root)
         .map(({ root }) => root as string),
     ),
-  ].filter(isGoneRoot);
+  ]
+    // Runs once files are already handled, so it must never throw.
+    .filter(isMissingQuietly)
+    // A root the terminal sanitizer would alter cannot be pasted back as typed.
+    .filter((root) => sanitizeForTerminal(root) === root);
 
   if (roots.length === 0) {
     return undefined;

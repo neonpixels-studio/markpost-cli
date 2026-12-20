@@ -707,6 +707,16 @@ describe("records deletions", () => {
       },
     );
 
+    it("prints no command for a root the terminal sanitizer would alter", async () => {
+      await planWith("/gone/bad\u001b[31mroot");
+
+      await run("--apply");
+
+      expect(console.log).not.toHaveBeenCalledWith(
+        expect.stringContaining("--adopt-root"),
+      );
+    });
+
     it("lists one command per vanished directory", async () => {
       const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
       const items = [elsewhereItem("/gone/one"), elsewhereItem("/gone/two")];
