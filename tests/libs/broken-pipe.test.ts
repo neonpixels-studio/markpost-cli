@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { installBrokenPipeHandler } from "#src/libs/broken-pipe.js";
 
 const errorWithCode = (code: string): NodeJS.ErrnoException => {
@@ -14,6 +14,23 @@ const installOnFakeStream = (): EventEmitter => {
 };
 
 describe("installBrokenPipeHandler", () => {
+  const realStreams = [process.stdout, process.stderr];
+  const originalListeners = realStreams.map((stream) =>
+    stream.listeners("error"),
+  );
+
+  // The default-streams test attaches to this worker's real stdout and stderr.
+  afterEach(() => {
+    realStreams.forEach((stream, index) => {
+      stream
+        .listeners("error")
+        .filter((listener) => !originalListeners[index].includes(listener))
+        .forEach((listener) =>
+          stream.removeListener("error", listener as () => void),
+        );
+    });
+  });
+
   it("swallows EPIPE so a closed reader does not crash the process", () => {
     const stream = installOnFakeStream();
 
