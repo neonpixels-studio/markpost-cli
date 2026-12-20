@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("#src/libs/config.js", () => ({ checkConfig: vi.fn() }));
@@ -12,6 +13,12 @@ vi.mock("#src/libs/markdown.js", () => ({
 vi.mock("#src/libs/vault-ledger.js", () => ({
   getLastDeletionSync: vi.fn(),
   setLastDeletionSync: vi.fn(),
+  getLedgerEntries: vi.fn(),
+  recordLedgerEntries: vi.fn(),
+}));
+vi.mock("#src/libs/vault-adoption.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#src/libs/vault-adoption.js")>()),
+  planAdoption: vi.fn(),
 }));
 vi.mock("chalk", () => ({
   default: {
@@ -497,6 +504,151 @@ describe("records deletions", () => {
       deletedOnServer: 1,
       untracked: 2,
       files: [{ uuid: "u1", path: "inbox/a.md", outcome: "remove" }],
+    });
+  });
+
+  describe("--adopt-root", () => {
+    const adopted = {
+      u1: { path: "inbox/a.md", contentHash: "hash", root: "/vault" },
+    };
+
+    const mockAdoption = async () => {
+      const { planAdoption } = await import("#src/libs/vault-adoption.js");
+      const { getLedgerEntries } = await import("#src/libs/vault-ledger.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({});
+      vi.mocked(planAdoption).mockReturnValue({ entries: adopted });
+    };
+
+    it("plans the prune against the adopted entries but saves nothing without --apply", async () => {
+      await mockAdoption();
+      const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+      const { planAdoption } = await import("#src/libs/vault-adoption.js");
+      const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+
+      await run("--adopt-root", "/old/vault");
+
+      expect(planAdoption).toHaveBeenCalledWith("/old/vault", "/vault", {});
+      expect(planPrune).toHaveBeenCalledWith(
+        expect.anything(),
+        "/vault",
+        adopted,
+      );
+      expect(recordLedgerEntries).not.toHaveBeenCalled();
+      expect(applyPrune).not.toHaveBeenCalled();
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("not saved"),
+      );
+    });
+
+    it("saves the adopted entries before it removes anything under --apply", async () => {
+      await mockAdoption();
+      const { applyPrune } = await import("#src/libs/deletions.js");
+      const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+
+      await run("--apply", "--adopt-root", "/old/vault");
+
+      expect(recordLedgerEntries).toHaveBeenCalledWith(adopted);
+      expect(
+        vi.mocked(recordLedgerEntries).mock.invocationCallOrder[0],
+      ).toBeLessThan(vi.mocked(applyPrune).mock.invocationCallOrder[0]);
+    });
+
+    it("removes nothing when the adoption is refused", async () => {
+      const { planAdoption } = await import("#src/libs/vault-adoption.js");
+      const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+      const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+      vi.mocked(planAdoption).mockImplementation(() => {
+        throw new Error('Cannot adopt "/old/vault": it still exists on disk.');
+      });
+
+      await run("--apply", "--adopt-root", "/old/vault");
+
+      expect(planPrune).not.toHaveBeenCalled();
+      expect(applyPrune).not.toHaveBeenCalled();
+      expect(recordLedgerEntries).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("still exists on disk"),
+      );
+    });
+
+    it("removes nothing when the adopted entries cannot be saved", async () => {
+      await mockAdoption();
+      const { applyPrune } = await import("#src/libs/deletions.js");
+      const { recordLedgerEntries } = await import("#src/libs/vault-ledger.js");
+      vi.mocked(recordLedgerEntries).mockImplementation(() => {
+        throw new Error("disk full");
+      });
+
+      await run("--apply", "--adopt-root", "/old/vault");
+
+      expect(applyPrune).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("rejects an empty value", async () => {
+      await run("--adopt-root", " ");
+
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("--adopt-root needs the old vault directory"),
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("reports the adoption in JSON", async () => {
+      await mockAdoption();
+
+      await run("--json", "--adopt-root", "/old/vault");
+
+      const printed = JSON.parse(vi.mocked(console.log).mock.calls[0][0]);
+      expect(printed.adopted).toEqual({ from: "/old/vault", count: 1 });
+    });
+  });
+
+  describe("note for an output directory that is gone", () => {
+    const elsewhereItem = (root: string) => ({
+      uuid: "u1",
+      path: "inbox/a.md",
+      outcome: "elsewhere" as const,
+      root,
+    });
+
+    const planWith = async (root: string) => {
+      const { planPrune, applyPrune } = await import("#src/libs/deletions.js");
+      const item = elsewhereItem(root);
+      vi.mocked(planPrune).mockReturnValue({
+        items: [item],
+        untrackedCount: 0,
+      });
+      vi.mocked(applyPrune).mockReturnValue({ items: [item], failures: [] });
+    };
+
+    it("names --adopt-root, quoted, when the old directory no longer exists", async () => {
+      await planWith("/gone/it's vault");
+
+      await run("--apply");
+
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "--adopt-root '/gone/it'\\''s vault' --apply --since 2026-11-17T00:00:00Z",
+        ),
+      );
+      expect(console.log).not.toHaveBeenCalledWith(
+        expect.stringContaining("Switch the output directory back"),
+      );
+    });
+
+    it("keeps the switch-back advice while the old directory still exists", async () => {
+      await planWith(tmpdir());
+
+      await run("--apply");
+
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("Switch the output directory back"),
+      );
+      expect(console.log).not.toHaveBeenCalledWith(
+        expect.stringContaining("--adopt-root"),
+      );
     });
   });
 });
