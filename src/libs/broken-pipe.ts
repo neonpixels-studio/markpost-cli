@@ -5,10 +5,10 @@
 // reader no longer wants the output, so the failed write is dropped and the
 // command carries on; its own exit code still reports the real result.
 
-// libuv reports a write to a closed pipe as EPIPE on every platform, Windows
-// included. Writes made after the stream is already destroyed report
-// ERR_STREAM_DESTROYED, which is the same condition seen a second time.
-const CLOSED_READER_CODES = new Set(["EPIPE", "ERR_STREAM_DESTROYED"]);
+// A write to a closed pipe reports EPIPE on POSIX. libuv maps the equivalent
+// Windows condition (ERROR_BROKEN_PIPE) to EOF, which Node surfaces as
+// "write EOF". Writes after the stream is destroyed emit nothing further.
+const CLOSED_READER_CODES = new Set(["EPIPE", "EOF"]);
 
 const isClosedReaderError = (error: NodeJS.ErrnoException): boolean => {
   return CLOSED_READER_CODES.has(error.code ?? "");

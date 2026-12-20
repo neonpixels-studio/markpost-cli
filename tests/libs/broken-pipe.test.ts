@@ -37,12 +37,10 @@ describe("installBrokenPipeHandler", () => {
     expect(() => stream.emit("error", errorWithCode("EPIPE"))).not.toThrow();
   });
 
-  it("swallows the destroyed-stream error a later write reports", () => {
+  it("swallows the EOF libuv reports for a closed pipe on Windows", () => {
     const stream = installOnFakeStream();
 
-    expect(() =>
-      stream.emit("error", errorWithCode("ERR_STREAM_DESTROYED")),
-    ).not.toThrow();
+    expect(() => stream.emit("error", errorWithCode("EOF"))).not.toThrow();
   });
 
   it("does not swallow any other stream error", () => {
@@ -54,12 +52,16 @@ describe("installBrokenPipeHandler", () => {
   });
 
   it("covers stdout and stderr by default", () => {
-    const stdoutBefore = process.stdout.listenerCount("error");
-    const stderrBefore = process.stderr.listenerCount("error");
-
     installBrokenPipeHandler();
 
-    expect(process.stdout.listenerCount("error")).toBe(stdoutBefore + 1);
-    expect(process.stderr.listenerCount("error")).toBe(stderrBefore + 1);
+    realStreams.forEach((stream, index) => {
+      const added = stream
+        .listeners("error")
+        .find((listener) => !originalListeners[index].includes(listener));
+      const handler = added as (error: NodeJS.ErrnoException) => void;
+
+      expect(() => handler(errorWithCode("EPIPE"))).not.toThrow();
+      expect(() => handler(errorWithCode("ENOSPC"))).toThrow("write ENOSPC");
+    });
   });
 });

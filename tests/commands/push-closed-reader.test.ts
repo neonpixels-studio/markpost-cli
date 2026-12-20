@@ -210,8 +210,9 @@ describe("markpost push when the reader of its output closes early", () => {
 
   afterEach(async () => {
     started.splice(0).forEach((child) => child.kill());
-    server.open();
-    await server.close();
+    // Unset when startServer itself rejected; keep that as the reported error.
+    server?.open();
+    await server?.close();
     rmSync(home, { recursive: true, force: true, maxRetries: 5 });
   });
 
