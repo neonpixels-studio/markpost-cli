@@ -160,6 +160,73 @@ does without the flag. The 5-minute `autoSync` interval is unchanged.
 */15 * * * * markpost sync --once
 ```
 
+#### Sync JSON summary
+
+Add `--json` to `markpost sync --once` or `markpost sync --dry-run` for a
+machine-readable result. Stdout carries exactly one JSON object on one line;
+the spinner, warnings, and progress lines go to stderr. Exit codes do not
+change, and output without `--json` is unchanged.
+
+```json
+{
+  "dryRun": false,
+  "pass": 1,
+  "exitCode": 1,
+  "problems": ["not_settled"],
+  "error": null,
+  "written": [{ "uuid": "…", "path": "/vault/note.md" }],
+  "skipped": [{ "uuid": "…" }],
+  "deferred": [{ "uuid": "…", "path": "/vault/other.md" }],
+  "failed": [{ "uuid": "…", "error": "EACCES: permission denied" }],
+  "deleted": [],
+  "markedSynced": [],
+  "unsettled": [{ "uuid": "…", "path": "/vault/note.md" }]
+}
+```
+
+- `dryRun`: `true` means the lists are a preview of the plan and nothing was
+  written or changed. `written` is what would be written, `deleted` or
+  `markedSynced` what would be settled, and `failed` the records the real sync
+  would refuse.
+- `pass`: the pass number within this process, starting at 1.
+- `exitCode`: the process exit code as of the end of this pass.
+- `written`, `skipped`, `deferred`, `deleted`, `markedSynced`, `unsettled`:
+  records as `{ uuid, path }`. `path` is the file written, and is absent where
+  there is none (a record skipped by the `skip` strategy). `deferred` records
+  were written but left on the server on purpose, because the server copy
+  changed while your local file has edits.
+- `failed`: records that could not be written, as `{ uuid, error }`.
+- `unsettled`: records written to disk whose delete or mark-synced step did not
+  succeed, so they are still pending on the server. When a delete reports a
+  wrong count the server does not say which records survived, so every
+  requested record is listed.
+- `error`: the message of an unexpected error that ended the pass, otherwise
+  `null`.
+
+`problems` says what went wrong, so a wrapper does not have to read the exit
+code alone. It is empty on a clean pass, and may hold several of:
+
+| Problem         | Meaning                                                                                  |
+| --------------- | ---------------------------------------------------------------------------------------- |
+| `fetch_failed`  | The records could not be fetched; nothing was synced                                     |
+| `partial_read`  | A later page failed to fetch; the records that did arrive were still processed           |
+| `write_failed`  | One or more files could not be written (listed in `failed`); they stay on the server     |
+| `write_refused` | Dry run only: records the real sync would refuse for an unsafe path (listed in `failed`) |
+| `not_settled`   | Records were written but not deleted or marked synced (listed in `unsettled`)            |
+| `stopped`       | A stop request (Ctrl-C) arrived before anything was written                              |
+| `error`         | An unexpected error ended the pass (see `error`)                                         |
+
+With `autoSync` on, `markpost sync --json` (without `--once` or `--dry-run`)
+repeats the pass every 5 minutes, and prints one such object per pass, one per
+line, so read stdout line by line.
+
+A failure before the sync starts follows the [JSON failure
+contract](#json-failure-contract) on stderr and prints nothing to stdout:
+`config_required` for a missing token or output directory, `usage` for
+unexpected arguments, and `fetch_failed` with `"reason": "sync_lock_held"` (or
+`"sync_lock_unavailable"`) when another sync holds the lock or the lock cannot
+be taken.
+
 Same-title protection (`conflictStrategy`) only lasts for one process, so
 separate `--once` runs do not share it. For cron, prefer `conflictStrategy=suffix`
 over `overwrite`, which can replace an earlier record's file with a later record
