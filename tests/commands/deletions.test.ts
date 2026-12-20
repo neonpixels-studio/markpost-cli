@@ -511,12 +511,24 @@ describe("records deletions", () => {
     const adopted = {
       u1: { path: "inbox/a.md", contentHash: "hash", root: "/vault" },
     };
+    const untouched = {
+      u2: { path: "b.md", contentHash: "other", root: "/another" },
+    };
+    const staleCopy = {
+      u1: { path: "inbox/a.md", contentHash: "hash", root: "/old/vault" },
+    };
 
     const mockAdoption = async () => {
       const { planAdoption } = await import("#src/libs/vault-adoption.js");
       const { getLedgerEntries } = await import("#src/libs/vault-ledger.js");
-      vi.mocked(getLedgerEntries).mockReturnValue({});
-      vi.mocked(planAdoption).mockReturnValue({ entries: adopted });
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        ...untouched,
+        ...staleCopy,
+      });
+      vi.mocked(planAdoption).mockReturnValue({
+        from: "/old/vault",
+        entries: adopted,
+      });
     };
 
     it("plans the prune against the adopted entries but saves nothing without --apply", async () => {
@@ -527,12 +539,14 @@ describe("records deletions", () => {
 
       await run("--adopt-root", "/old/vault");
 
-      expect(planAdoption).toHaveBeenCalledWith("/old/vault", "/vault", {});
-      expect(planPrune).toHaveBeenCalledWith(
-        expect.anything(),
-        "/vault",
-        adopted,
-      );
+      expect(planAdoption).toHaveBeenCalledWith("/old/vault", "/vault", {
+        ...untouched,
+        ...staleCopy,
+      });
+      expect(planPrune).toHaveBeenCalledWith(expect.anything(), "/vault", {
+        ...untouched,
+        ...adopted,
+      });
       expect(recordLedgerEntries).not.toHaveBeenCalled();
       expect(applyPrune).not.toHaveBeenCalled();
       expect(console.log).toHaveBeenCalledWith(
@@ -623,7 +637,7 @@ describe("records deletions", () => {
       vi.mocked(applyPrune).mockReturnValue({ items: [item], failures: [] });
     };
 
-    it("names --adopt-root, quoted, when the old directory no longer exists", async () => {
+    it("names --adopt-root, quoted, next to the switch-back advice when the old directory no longer exists", async () => {
       await planWith("/gone/it's vault");
 
       await run("--apply");
@@ -633,10 +647,30 @@ describe("records deletions", () => {
           "--adopt-root '/gone/it'\\''s vault' --apply --since 2026-11-17T00:00:00Z",
         ),
       );
-      expect(console.log).not.toHaveBeenCalledWith(
+      expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining("Switch the output directory back"),
       );
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("mount it and switch back instead"),
+      );
     });
+
+    it.skipIf(process.platform === "win32")(
+      "does not fail the report when the old directory cannot be checked",
+      async () => {
+        await planWith("/dev/null/not-a-directory");
+
+        await run("--apply");
+
+        expect(console.log).toHaveBeenCalledWith(
+          expect.stringContaining("Switch the output directory back"),
+        );
+        expect(console.log).not.toHaveBeenCalledWith(
+          expect.stringContaining("--adopt-root"),
+        );
+        expect(process.exitCode).toBeUndefined();
+      },
+    );
 
     it("keeps the switch-back advice while the old directory still exists", async () => {
       await planWith(tmpdir());

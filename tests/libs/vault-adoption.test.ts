@@ -22,6 +22,10 @@ const UUID_A = "11111111-1111-4111-8111-111111111111";
 const UUID_B = "22222222-2222-4222-8222-222222222222";
 
 describe("normalizeRootPath", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("ignores a trailing slash and redundant segments", () => {
     expect(normalizeRootPath("/old/vault/", "linux")).toBe("/old/vault");
     expect(normalizeRootPath("/old/./other/../vault", "linux")).toBe(
@@ -36,7 +40,6 @@ describe("normalizeRootPath", () => {
     expect(normalizeRootPath("~/Vault", "linux")).toBe(
       normalizeRootPath(join("/home/someone", "Vault"), "linux"),
     );
-    vi.unstubAllEnvs();
   });
 
   it("reads Windows separators, a trailing separator and letter case as one spelling", () => {
@@ -115,6 +118,23 @@ describe("planAdoption", () => {
     expect(
       Object.keys(planAdoption("~/OldVault", vault, entries).entries),
     ).toEqual([UUID_A]);
+  });
+
+  it("matches a typed path under a symlinked parent to the stored real path", () => {
+    const realParent = join(scratch, "RealParent");
+    mkdirSync(realParent);
+    symlinkSync(realParent, join(scratch, "ParentLink"));
+    const storedRoot = join(realpathSync.native(realParent), "Old");
+    const entries = { [UUID_A]: entry("a.md", "alpha", storedRoot) };
+
+    const adopted = planAdoption(
+      join(scratch, "ParentLink", "Old"),
+      vault,
+      entries,
+    );
+
+    expect(Object.keys(adopted.entries)).toEqual([UUID_A]);
+    expect(adopted.from).toBe(join(scratch, "ParentLink", "Old"));
   });
 
   it("refuses a directory that still exists", () => {

@@ -192,30 +192,42 @@ const rerunSince = (
   return since ?? earliestDeletion(tombstones) ?? "<time of the deletion>";
 };
 
+// A POSIX shell takes single quotes; cmd.exe and PowerShell take double quotes
+// (a Windows path cannot contain one).
 const shellQuote = (value: string): string => {
+  if (process.platform === "win32") {
+    return `"${value}"`;
+  }
+
   return `'${value.replaceAll("'", "'\\''")}'`;
 };
 
+// Only runs once files are already handled, so an unreadable root counts as
+// "not known to be gone" instead of failing the report.
 const isGoneRoot = (item: AppliedItem): boolean => {
-  return item.root !== undefined && isMissingPath(item.root);
+  try {
+    return item.root !== undefined && isMissingPath(item.root);
+  } catch {
+    return false;
+  }
 };
 
 const keptElsewhereNote = (
   items: AppliedItem[],
   rerun: string,
 ): string | undefined => {
-  const elsewhere = items.filter(({ outcome }) => outcome === "elsewhere");
-  const present = elsewhere.filter((item) => !isGoneRoot(item));
+  const count = countOutcome(items, "elsewhere");
 
-  if (present.length === 0) {
+  if (count === 0) {
     return undefined;
   }
 
-  return `${present.length} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them (markpost only keeps deletions for 30 days).`;
+  return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them (markpost only keeps deletions for 30 days).`;
 };
 
-// Switching back is impossible once the old directory is gone, so the way out
-// is to adopt its entries into the current one.
+// Switching back is impossible once the old directory is gone for good, so the
+// way out is to adopt its entries. An unmounted drive is also "gone", which is
+// why this stays an alternative to switching back rather than replacing it.
 const movedRootNote = (
   items: AppliedItem[],
   rerun: string,
@@ -240,7 +252,7 @@ const movedRootNote = (
     )
     .join(" or ");
 
-  return `Some files were written under an output directory that no longer exists. If it was moved or renamed to the current output directory, re-run with ${commands} to adopt its entries and prune them (markpost only keeps deletions for 30 days).`;
+  return `If the old output directory no longer exists because it was moved or renamed to the current one, re-run with ${commands} to adopt its entries and prune them. If it is on a drive that is not mounted, mount it and switch back instead: adopting re-points the entries at the current directory for good.`;
 };
 
 const keptUnlocatedNote = (
@@ -404,11 +416,8 @@ const finishApply = (
   advanceBaseline(explicitSince, storedSince, startedAt);
 };
 
-const adoptionReport = (
-  adoptRoot: string,
-  adoption: Adoption,
-): AdoptionReport => {
-  return { from: adoptRoot, count: Object.keys(adoption.entries).length };
+const adoptionReport = (adoption: Adoption): AdoptionReport => {
+  return { from: adoption.from, count: Object.keys(adoption.entries).length };
 };
 
 const planForVault = (
@@ -454,8 +463,7 @@ const runDeletions = async (
     ? applyPrune(plan, vault, { forgetUnlocated })
     : undefined;
   const items = result?.items ?? plan.items;
-  const report =
-    adoptRoot && adoption ? adoptionReport(adoptRoot, adoption) : undefined;
+  const report = adoption && adoptionReport(adoption);
 
   if (json) {
     printJsonReport(plan, items, feed, since, apply, report);
