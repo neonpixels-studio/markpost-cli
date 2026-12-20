@@ -38,6 +38,8 @@ export type SyncSummary = {
   // False until the config check passed: a failure before that point follows
   // the JSON failure contract on stderr and prints no summary.
   started: boolean;
+  // True once the fetch resolved; a throw before that is a fetch failure.
+  fetched: boolean;
   problems: Set<SyncProblem>;
   error: string | null;
   written: SyncEntry[];
@@ -62,6 +64,7 @@ export const createSyncSummary = ({
   pass,
   json,
   started: false,
+  fetched: false,
   problems: new Set(),
   error: null,
   written: [],
@@ -164,6 +167,10 @@ export const recordThrownError = (
   summary: SyncSummary,
   error: unknown,
 ): void => {
+  if (!summary.fetched) {
+    recordProblem(summary, SYNC_PROBLEM_FETCH_FAILED);
+  }
+
   summary.error = messageFromError(error);
   recordProblem(summary, SYNC_PROBLEM_ERROR);
   recordUnsettledAfterError(summary);

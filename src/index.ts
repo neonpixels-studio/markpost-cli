@@ -634,7 +634,6 @@ type WriteOutcome =
 type WriteRecordsResult = {
   written: WrittenRecord[];
   failed: FailedRecord[];
-  skipped: number;
   skippedRecords: Record[];
   // uuids whose changed server revision was dropped in favor of a local vault
   // edit during a suffix/skip reuse. The caller warns about these and holds them
@@ -704,7 +703,6 @@ function writeRecords(
   // suffix/skip reuse drops a changed server revision for a local vault edit.
   const droppedServerChangeUuids = new Set<string>();
   const skippedRecords: Record[] = [];
-  let skipped = 0;
 
   for (const record of records) {
     const outcome = writeRecordSafely(
@@ -722,7 +720,6 @@ function writeRecords(
     }
 
     if (outcome.status === "skipped") {
-      skipped += 1;
       skippedRecords.push(record);
       continue;
     }
@@ -730,7 +727,7 @@ function writeRecords(
     failed.push({ record, error: outcome.error });
   }
 
-  return { written, failed, skipped, skippedRecords, droppedServerChangeUuids };
+  return { written, failed, skippedRecords, droppedServerChangeUuids };
 }
 
 // End the write phase on the right indicator. A run where every record threw
@@ -1444,6 +1441,7 @@ async function runDefaultSync({
     // record out of `pending` so the next run skips it.
     spinner.start("Fetching records...");
     const recordsResult = await fetchAllRecords({ status: PENDING_STATUS });
+    summary.fetched = true;
 
     // A failed fetch must fail loud: reporting "No new records" and exiting 0
     // on a network/auth error silently masks a broken sync in cron. An empty
@@ -1531,7 +1529,6 @@ async function runDefaultSync({
     const {
       written: writtenRecords,
       failed: failedRecords,
-      skipped: skippedCount,
       skippedRecords,
       droppedServerChangeUuids,
     } = writeRecords(
@@ -1554,6 +1551,8 @@ async function runDefaultSync({
     // Surface records the `skip` strategy left unwritten: they stay on the
     // server (they're excluded from the delete below), so the user needs to
     // know they weren't synced rather than silently losing count of them.
+    const skippedCount = skippedRecords.length;
+
     if (skippedCount > 0) {
       console.log(
         chalk.yellow(

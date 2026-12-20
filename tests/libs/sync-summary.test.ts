@@ -60,7 +60,7 @@ describe("sync summary", () => {
     recordThrownError(summary, "plain string");
 
     expect(summary.error).toBe("plain string");
-    expect([...summary.problems]).toEqual(["error"]);
+    expect([...summary.problems]).toEqual(["fetch_failed", "error"]);
   });
 
   it("writes one compact line to stdout, escaping DEL and C1 controls", () => {

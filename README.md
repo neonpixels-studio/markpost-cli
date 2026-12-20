@@ -186,8 +186,9 @@ change, and output without `--json` is unchanged.
 
 - `dryRun`: `true` means the lists are a preview of the plan and nothing was
   written or changed. `written` is what would be written, `deleted` or
-  `markedSynced` what would be settled, and `failed` the records the real sync
-  would refuse.
+  `markedSynced` what would be settled, `failed` the records the real sync
+  would refuse, and `unsettled` what would be left pending because your
+  settings could not be read.
 - `pass`: the pass number within this process, starting at 1.
 - `exitCode`: the process exit code as of the end of this pass. With `autoSync`
   repeating, it stays non-zero after a failed pass until the records that pass
@@ -210,15 +211,15 @@ change, and output without `--json` is unchanged.
 `problems` says what went wrong, so a wrapper does not have to read the exit
 code alone. It is empty on a clean pass, and may hold several of:
 
-| Problem         | Meaning                                                                                  |
-| --------------- | ---------------------------------------------------------------------------------------- |
-| `fetch_failed`  | The records could not be fetched; nothing was synced                                     |
-| `partial_read`  | A later page failed to fetch; the records that did arrive were still processed           |
-| `write_failed`  | One or more files could not be written (listed in `failed`); they stay on the server     |
-| `write_refused` | Dry run only: records the real sync would refuse for an unsafe path (listed in `failed`) |
-| `not_settled`   | Records were written but not deleted or marked synced (listed in `unsettled`)            |
-| `stopped`       | A stop request (Ctrl-C) arrived before anything was written                              |
-| `error`         | An unexpected error ended the pass (see `error`)                                         |
+| Problem         | Meaning                                                                                          |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| `fetch_failed`  | The records could not be fetched; nothing was synced                                             |
+| `partial_read`  | A later page failed to fetch; the records that did arrive were still processed                   |
+| `write_failed`  | One or more files could not be written (listed in `failed`); they stay on the server             |
+| `write_refused` | Dry run only: records the real sync would refuse for an unsafe path (listed in `failed`)         |
+| `not_settled`   | Records were written (in a dry run: would be) but not deleted or marked synced (see `unsettled`) |
+| `stopped`       | A stop request (Ctrl-C) arrived before anything was written                                      |
+| `error`         | An unexpected error ended the pass (see `error`)                                                 |
 
 With `autoSync` on, `markpost sync --json` (without `--once` or `--dry-run`)
 repeats the pass every 5 minutes, and prints one such object per pass, one per

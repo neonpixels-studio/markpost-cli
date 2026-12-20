@@ -143,6 +143,8 @@ const settingsWith = (
 describe("markpost sync --json", () => {
   const originalArgv = process.argv;
   const originalConsoleLog = console.log;
+  const originalConsoleInfo = console.info;
+  const originalConsoleDebug = console.debug;
   let spinner: Spinner;
   let stdoutWrites: string[];
 
@@ -205,6 +207,8 @@ describe("markpost sync --json", () => {
 
   afterEach(() => {
     console.log = originalConsoleLog;
+    console.info = originalConsoleInfo;
+    console.debug = originalConsoleDebug;
     process.argv = originalArgv;
     process.exitCode = undefined;
     vi.restoreAllMocks();
@@ -425,6 +429,21 @@ describe("markpost sync --json", () => {
       written: [],
     });
     expect(process.exitCode).toBe(1);
+  });
+
+  it("reports a thrown systemic fetch failure as fetch_failed plus error", async () => {
+    const { fetchAllRecords } = await arrange();
+    vi.mocked(fetchAllRecords).mockRejectedValue(new Error("401 Unauthorized"));
+
+    await import("#src/index.js");
+
+    expect(summaries()[0]).toMatchObject({
+      exitCode: 1,
+      problems: ["fetch_failed", "error"],
+      error: "401 Unauthorized",
+      written: [],
+      unsettled: [],
+    });
   });
 
   it("reports a partial page read as partial_read and still lists what was written", async () => {
