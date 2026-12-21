@@ -53,8 +53,8 @@
     "prepublishOnly": "npm run lint && npm run test:ci",
     "prepack": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && npm run build",
     "postpack": "node -e \"require('node:fs').accessSync('dist/index.js')\"",
-    "release:alpha": "npm version prerelease --preid alpha --no-git-tag-version",
-    "release:tag": "node scripts/release-tag.mjs",
+    "changeset": "changeset",
+    "version-packages": "changeset version && npm install --package-lock-only --ignore-scripts",
     "sync:contract": "node scripts/sync-contract.mjs",
     "sync:markdown-serialization": "node scripts/sync-markdown-serialization.mjs",
     "sync:source-endpoints": "node scripts/sync-source-endpoints.mjs",
@@ -63,6 +63,7 @@
     "sync:scopes-contract": "node scripts/sync-scopes-contract.mjs"
   },
   "devDependencies": {
+    "@changesets/cli": "^3.2.0",
     "@eslint/js": "^10.0.1",
     "@neon-pixels/eslint-config": "^1.0.0",
     "@neon-pixels/fallow-config": "^0.12.0",
