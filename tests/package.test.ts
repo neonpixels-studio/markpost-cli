@@ -14,9 +14,16 @@ const PACKAGE_JSON_PATH = fileURLToPath(
   new URL("../package.json", import.meta.url),
 );
 
+const MIT_LICENSE_IDENTIFIER = "MIT";
+const MIT_LICENSE_HEADING = "MIT License";
+const MIT_PERMISSION_CLAUSE = "Permission is hereby granted, free of charge";
+const LICENSE_PATH = fileURLToPath(new URL("../LICENSE", import.meta.url));
+
 function readPackageJson(): {
   bin?: Record<string, string> | string;
+  description?: string;
   files?: string[];
+  license?: string;
   scripts?: Record<string, string>;
 } {
   return JSON.parse(readFileSync(PACKAGE_JSON_PATH, "utf-8"));
@@ -83,6 +90,23 @@ function cleanCommandPattern(binRoot: string): RegExp {
 }
 
 describe("package.json publish configuration", () => {
+  it("has a non-empty description for the npm listing", () => {
+    const { description } = readPackageJson();
+
+    expect(description?.trim()).toBeTruthy();
+  });
+
+  it("declares the MIT license in package.json", () => {
+    expect(readPackageJson().license).toBe(MIT_LICENSE_IDENTIFIER);
+  });
+
+  it("ships an MIT LICENSE file", () => {
+    const licenseText = readFileSync(LICENSE_PATH, "utf-8");
+
+    expect(licenseText.startsWith(MIT_LICENSE_HEADING)).toBe(true);
+    expect(licenseText).toContain(MIT_PERMISSION_CLAUSE);
+  });
+
   it("allowlists every bin target directory via the files field", () => {
     const packageJson = readPackageJson();
     const packedRoots = packedTopLevelRoots(packageJson.files);
@@ -132,7 +156,7 @@ describe("package.json publish configuration", () => {
   const PACK_TEST_TIMEOUT_MS = 30_000;
 
   it(
-    "actually includes every bin target in the packed tarball",
+    "actually includes every bin target and the LICENSE file in the packed tarball",
     () => {
       const packOutput = execFileSync("npm", ["pack", "--dry-run", "--json"], {
         cwd: REPO_ROOT,
@@ -149,6 +173,8 @@ describe("package.json publish configuration", () => {
       for (const binTarget of binTargets(packageJson.bin)) {
         expect(packedPaths).toContain(binTarget.replace(/^\.\//, ""));
       }
+
+      expect(packedPaths).toContain("LICENSE");
     },
     PACK_TEST_TIMEOUT_MS,
   );
