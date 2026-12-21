@@ -21,7 +21,14 @@ import { printJson } from "#src/libs/output.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { parseOrFailWithUsage } from "#src/libs/usage.js";
 import {
+  Adoption,
+  isMissingQuietly,
+  planAdoption,
+} from "#src/libs/vault-adoption.js";
+import {
   getLastDeletionSync,
+  getLedgerEntries,
+  recordLedgerEntries,
   setLastDeletionSync,
 } from "#src/libs/vault-ledger.js";
 
@@ -35,6 +42,14 @@ export const DELETIONS_USAGE = `Deletions options:
                     recorded their output directory and whose file is not in the
                     current one. Without it they are kept, since the file may sit
                     in another output directory
+  --adopt-root <old-path>
+                    Treat ledger entries recorded under <old-path> as part of the
+                    current output directory, for a vault folder that was moved or
+                    renamed. Refused when <old-path> still exists, is the current
+                    output directory, or has no ledger entries. Without --apply it
+                    only reports; with --apply the entries are saved under the
+                    current directory, so the flag is needed only once. Edited
+                    files are still never removed
   --since <time>    ISO 8601 timestamp to read deletions from. Defaults to the last
                     time --apply completed. Markpost keeps deletions for 30 days; if
                     the window is older (or unknown) the command warns that the vault
@@ -55,7 +70,24 @@ const isIsoTimestamp = (value: string): boolean =>
 type DeletionsArgs = {
   apply: boolean;
   forgetUnlocated: boolean;
+  adoptRoot?: string;
   since?: string;
+};
+
+const parseAdoptRoot = (values: string[] | undefined): string | undefined => {
+  if (values === undefined) {
+    return undefined;
+  }
+
+  if (values.length > 1) {
+    throw new Error("--adopt-root can only be given once.");
+  }
+
+  if (values[0].trim() === "") {
+    throw new Error("--adopt-root needs the old vault directory.");
+  }
+
+  return values[0];
 };
 
 const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
@@ -65,6 +97,7 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
     options: {
       apply: { type: "boolean" },
       "forget-unlocated": { type: "boolean" },
+      "adopt-root": { type: "string", multiple: true },
       since: { type: "string" },
       json: { type: "boolean" },
     },
@@ -89,8 +122,15 @@ const parseDeletionsArgs = (args: string[]): DeletionsArgs => {
     throw new Error("--forget-unlocated only works together with --apply.");
   }
 
-  return { apply: values.apply ?? false, forgetUnlocated, since };
+  return {
+    apply: values.apply ?? false,
+    forgetUnlocated,
+    adoptRoot: parseAdoptRoot(values["adopt-root"]),
+    since,
+  };
 };
+
+type AdoptionReport = { from: string; count: number };
 
 const OUTCOME_LABELS = {
   remove: { applied: "Removed", preview: "Would remove" },
@@ -160,6 +200,20 @@ const rerunSince = (
   return since ?? earliestDeletion(tombstones) ?? "<time of the deletion>";
 };
 
+// PowerShell also treats the typographic single quotes as quote characters.
+const POWERSHELL_QUOTES = /['\u2018\u2019\u201A\u201B]/g;
+
+// Single quotes stop a POSIX shell and PowerShell from expanding `$` and
+// backticks in the path; they differ only in how an embedded quote is escaped.
+// (cmd.exe does not honor them: the path is also printed in the report above.)
+const shellQuote = (value: string): string => {
+  if (process.platform === "win32") {
+    return `'${value.replace(POWERSHELL_QUOTES, "$&$&")}'`;
+  }
+
+  return `'${value.replaceAll("'", "'\\''")}'`;
+};
+
 const keptElsewhereNote = (
   items: AppliedItem[],
   rerun: string,
@@ -173,6 +227,39 @@ const keptElsewhereNote = (
   return `${count} file(s) belong to another output directory and were left alone; their ledger entries are kept. Switch the output directory back to it and re-run with --apply --since ${rerun} to prune them (markpost only keeps deletions for 30 days).`;
 };
 
+// Switching back is impossible once the old directory is gone for good, so the
+// way out is to adopt its entries. An unmounted drive is also "gone", which is
+// why this stays an alternative to switching back rather than replacing it.
+const movedRootNote = (
+  items: AppliedItem[],
+  rerun: string,
+): string | undefined => {
+  const roots = [
+    ...new Set(
+      items
+        .filter(({ outcome, root }) => outcome === "elsewhere" && root)
+        .map(({ root }) => root as string),
+    ),
+  ]
+    // Runs once files are already handled, so it must never throw.
+    .filter(isMissingQuietly)
+    // A root the terminal sanitizer would alter cannot be pasted back as typed.
+    .filter((root) => sanitizeForTerminal(root) === root);
+
+  if (roots.length === 0) {
+    return undefined;
+  }
+
+  const commands = roots
+    .map(
+      (root) =>
+        `--adopt-root ${shellQuote(sanitizeForTerminal(root))} --since ${rerun}`,
+    )
+    .join(" or ");
+
+  return `If the old output directory no longer exists because it was moved or renamed to the current one, re-run with ${commands} to preview adopting its entries, then add --apply to adopt and prune them. If it is on a drive that is not mounted, mount it and switch back instead: adopting re-points the entries at the current directory for good.`;
+};
+
 const keptUnlocatedNote = (
   items: AppliedItem[],
   rerun: string,
@@ -184,11 +271,27 @@ const keptUnlocatedNote = (
   return `Some files were not found, but the CLI never recorded which output directory they were written to, so they are kept. If they are really gone, re-run with --apply --forget-unlocated --since ${rerun} to drop them (markpost only keeps deletions for 30 days).`;
 };
 
+const adoptionLine = (
+  adoption: AdoptionReport | undefined,
+  apply: boolean,
+): string | undefined => {
+  if (!adoption) {
+    return undefined;
+  }
+
+  const outcome = apply
+    ? "saved under the current output directory. Files for deletions before the recorded sync point are only pruned when --since reaches back to them"
+    : "not saved: re-run with --apply to save them";
+
+  return `Adopting ${adoption.count} ledger entr${adoption.count === 1 ? "y" : "ies"} recorded under ${sanitizeForTerminal(adoption.from)} (${outcome}).`;
+};
+
 const printReport = (
   items: AppliedItem[],
   feed: DeletionFeed,
   since: string | undefined,
   apply: boolean,
+  adoption: AdoptionReport | undefined,
 ): void => {
   if (!feed.complete) {
     warnMessage(incompleteWarning(since));
@@ -201,9 +304,12 @@ const printReport = (
 
   const rerun = rerunSince(since, feed.tombstones);
 
-  [keptElsewhereNote(items, rerun), keptUnlocatedNote(items, rerun)].forEach(
-    (note) => note && console.log(chalk.yellow(note)),
-  );
+  [
+    adoptionLine(adoption, apply),
+    keptElsewhereNote(items, rerun),
+    movedRootNote(items, rerun),
+    keptUnlocatedNote(items, rerun),
+  ].forEach((note) => note && console.log(chalk.yellow(note)));
 
   if (apply) {
     console.log(`Removed ${countOutcome(items, "remove")} file(s).`);
@@ -220,6 +326,7 @@ const printJsonReport = (
   feed: DeletionFeed,
   since: string | undefined,
   apply: boolean,
+  adoption: AdoptionReport | undefined,
 ): void => {
   printJson({
     applied: apply,
@@ -227,6 +334,7 @@ const printJsonReport = (
     complete: feed.complete,
     deletedOnServer: feed.tombstones.length,
     untracked: plan.untrackedCount,
+    ...(adoption === undefined ? {} : { adopted: adoption }),
     files: items.map(({ uuid, path, outcome, reason, root }) => ({
       uuid,
       path,
@@ -313,25 +421,63 @@ const finishApply = (
   advanceBaseline(explicitSince, storedSince, startedAt);
 };
 
+const adoptionReport = (adoption: Adoption): AdoptionReport => {
+  return { from: adoption.from, count: Object.keys(adoption.entries).length };
+};
+
+const planForVault = (
+  feed: DeletionFeed,
+  vault: string,
+  adoption: Adoption | undefined,
+  ledger: ReturnType<typeof getLedgerEntries>,
+): PrunePlan => {
+  if (!adoption) {
+    return planPrune(feed.tombstones, vault);
+  }
+
+  return planPrune(feed.tombstones, vault, {
+    ...ledger,
+    ...adoption.entries,
+  });
+};
+
+// Saved before any file is removed: a ledger that cannot be written stops the
+// run with nothing deleted.
+const saveAdoption = (adoption: Adoption | undefined, apply: boolean): void => {
+  if (apply && adoption) {
+    recordLedgerEntries(adoption.entries);
+  }
+};
+
 const runDeletions = async (
-  { apply, forgetUnlocated, since: explicitSince }: DeletionsArgs,
+  { apply, forgetUnlocated, adoptRoot, since: explicitSince }: DeletionsArgs,
   json: boolean,
 ): Promise<void> => {
   const startedAt = Date.now();
   const storedSince = getLastDeletionSync();
   const since = explicitSince ?? storedSince;
-  const feed = await fetchDeletionFeed(since);
   const vault = requireExistingOutputDirectory();
-  const plan = planPrune(feed.tombstones, vault);
+  const ledger = adoptRoot ? getLedgerEntries() : {};
+
+  // Refused before the feed is read, so a bad flag fails offline too.
+  const adoption = adoptRoot
+    ? planAdoption(adoptRoot, vault, ledger)
+    : undefined;
+  const feed = await fetchDeletionFeed(since);
+  const plan = planForVault(feed, vault, adoption, ledger);
+
+  saveAdoption(adoption, apply);
+
   const result = apply
     ? applyPrune(plan, vault, { forgetUnlocated })
     : undefined;
   const items = result?.items ?? plan.items;
+  const report = adoption && adoptionReport(adoption);
 
   if (json) {
-    printJsonReport(plan, items, feed, since, apply);
+    printJsonReport(plan, items, feed, since, apply, report);
   } else {
-    printReport(items, feed, since, apply);
+    printReport(items, feed, since, apply, report);
   }
 
   if (result) {
