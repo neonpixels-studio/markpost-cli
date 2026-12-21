@@ -96,11 +96,11 @@ describe("package.json publish configuration", () => {
     expect(description?.trim()).toBeTruthy();
   });
 
-  it("declares a real license and ships a LICENSE file", () => {
-    const { license } = readPackageJson();
+  it("declares the MIT license in package.json", () => {
+    expect(readPackageJson().license).toBe(MIT_LICENSE_IDENTIFIER);
+  });
 
-    expect(license).toBe(MIT_LICENSE_IDENTIFIER);
-
+  it("ships an MIT LICENSE file", () => {
     const licenseText = readFileSync(LICENSE_PATH, "utf-8");
 
     expect(licenseText.startsWith(MIT_LICENSE_HEADING)).toBe(true);
@@ -156,7 +156,7 @@ describe("package.json publish configuration", () => {
   const PACK_TEST_TIMEOUT_MS = 30_000;
 
   it(
-    "actually includes every bin target in the packed tarball",
+    "actually includes every bin target and the LICENSE file in the packed tarball",
     () => {
       const packOutput = execFileSync("npm", ["pack", "--dry-run", "--json"], {
         cwd: REPO_ROOT,
