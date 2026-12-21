@@ -673,9 +673,15 @@ describe("records deletions", () => {
     };
 
     it("names --adopt-root, quoted, next to the switch-back advice when the old directory no longer exists", async () => {
+      const platform = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "linux" });
       await planWith("/gone/it's vault");
 
-      await run("--apply");
+      try {
+        await run("--apply");
+      } finally {
+        Object.defineProperty(process, "platform", platform!);
+      }
 
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining(
