@@ -1,3 +1,4 @@
+import { readFile, stat } from "node:fs/promises";
 import { parseArgs } from "node:util";
 import { confirm } from "@inquirer/prompts";
 import chalk from "chalk";
@@ -43,6 +44,9 @@ import {
   printJson,
   printJsonError,
 } from "#src/libs/output.js";
+import { parseNoteText } from "#src/libs/frontmatter.js";
+import { readStdinText, STDIN_ARGUMENT } from "#src/libs/stdin.js";
+import type { ReadInput } from "#src/libs/stdin.js";
 import { Record } from "#src/types/records.types.js";
 import {
   DELETIONS_USAGE,
@@ -76,11 +80,16 @@ List options:
                      "=" form: a bare -createdAt is parsed as a flag
   --json             Print the records as JSON instead of formatted text
 
-Update options (at least one of --title/--content is required; neither may be
-blank — pass a non-empty value):
-  --title <text>    New title for the record
-  --content <text>  New content for the record
-  --json            Print the updated record as JSON instead of formatted text
+Update options (at least one of --title/--content/--content-file is required;
+none may be blank — pass a non-empty value):
+  --title <text>         New title for the record
+  --content <text>       New content for the record
+  --content-file <path>  Read the new content from a file, or from stdin with "-"
+                         (e.g. \`pbpaste | markpost records update <uuid> --content-file -\`).
+                         Frontmatter and the mirrored heading are stripped, as
+                         in push; a title or tags there are not applied (use --title).
+                         Cannot be combined with --content; an empty file is rejected
+  --json                 Print the updated record as JSON instead of formatted text
 
 Delete options:
   --yes             Skip the confirmation prompt (required when not running in a
@@ -89,14 +98,21 @@ Delete options:
 
 ${DELETIONS_USAGE}`;
 
-export const runRecordsCommand = async (args: string[]): Promise<void> => {
+const UPDATE_STDIN_TTY_ERROR =
+  "Nothing piped to stdin. Pipe the content in (e.g. `pbpaste | markpost records update <uuid> --content-file -`) or pass a file path.";
+
+export const runRecordsCommand = async (
+  args: string[],
+  readInput: ReadInput = () =>
+    readStdinText(process.stdin, UPDATE_STDIN_TTY_ERROR),
+): Promise<void> => {
   // Read `--json` straight from argv so every failure below is rendered in
   // whichever contract the caller asked for, even one thrown before parsing.
   const json = hasJsonFlag(args);
   const [subcommand] = args;
 
   if (subcommand === UPDATE_SUBCOMMAND) {
-    await runUpdateCommand(args, json);
+    await runUpdateCommand(args, json, readInput);
     return;
   }
 
@@ -344,7 +360,11 @@ type UpdateRecordArgs = {
   uuid: string;
   title?: string;
   content?: string;
+  contentFile?: string;
 };
+
+// UpdateRecordArgs once any --content-file has been read into `content`.
+type ResolvedUpdateArgs = Omit<UpdateRecordArgs, "contentFile">;
 
 // Rejects the pathological uuid values that would make updateRecord's request
 // URL resolve to a DIFFERENT markpost endpoint than the single-record one this
@@ -398,6 +418,7 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
     options: {
       title: { type: "string", multiple: true },
       content: { type: "string", multiple: true },
+      "content-file": { type: "string", multiple: true },
       json: { type: "boolean" },
     },
   });
@@ -406,7 +427,7 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
 
   if (!uuid) {
     throw new Error(
-      "No uuid given. Usage: markpost records update <uuid> [--title <text>] [--content <text>]",
+      "No uuid given. Usage: markpost records update <uuid> [--title <text>] [--content <text> | --content-file <path>]",
     );
   }
 
@@ -420,16 +441,100 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
 
   const title = extractUpdateFlag("title", values.title);
   const content = extractUpdateFlag("content", values.content);
+  const contentFile = extractUpdateFlag("content-file", values["content-file"]);
 
-  // Neither flag given is a no-op request that would otherwise reach the
-  // server as an empty attributes object and be rejected there (see
-  // markpost's emptyUpdateError) — fail loud here instead, before a network
-  // round trip.
-  if (title === undefined && content === undefined) {
-    throw new Error("Nothing to update: pass --title and/or --content.");
+  if (content !== undefined && contentFile !== undefined) {
+    throw new Error("--content and --content-file cannot be combined.");
   }
 
-  return { uuid, title, content };
+  // No flag given is a no-op request that would otherwise reach the server as
+  // an empty attributes object and be rejected there (see markpost's
+  // emptyUpdateError) — fail loud here instead, before a network round trip.
+  if (
+    title === undefined &&
+    content === undefined &&
+    contentFile === undefined
+  ) {
+    throw new Error(
+      "Nothing to update: pass --title, --content and/or --content-file.",
+    );
+  }
+
+  return { uuid, title, content, contentFile };
+};
+
+const isStdin = (contentFile: string): boolean =>
+  contentFile === STDIN_ARGUMENT;
+
+const describeContentFile = (contentFile: string): string =>
+  isStdin(contentFile) ? "stdin" : `"${contentFile}"`;
+
+const readContentFromPath = async (contentFile: string): Promise<string> => {
+  const stats = await stat(contentFile);
+
+  if (!stats.isFile() && !stats.isFIFO()) {
+    throw new Error(
+      `${describeContentFile(contentFile)} is not a regular file.`,
+    );
+  }
+
+  return readFile(contentFile, "utf-8");
+};
+
+const readContentFileText = async (
+  contentFile: string,
+  readInput: ReadInput,
+): Promise<string> => {
+  if (isStdin(contentFile)) {
+    return readInput();
+  }
+
+  try {
+    return await readContentFromPath(contentFile);
+  } catch (error) {
+    throw new Error(
+      `Could not read --content-file ${describeContentFile(contentFile)}: ${messageFromError(error)}`,
+      { cause: error },
+    );
+  }
+};
+
+// Loads --content-file (a path, or "-" for stdin) through the same text
+// handling push uses, so a synced vault file does not send its frontmatter
+// block or mirrored heading back as body text. A frontmatter title is not
+// applied: pass --title to rename. Blank text is rejected, like a blank
+// --content, rather than silently clearing the record.
+const loadContentFile = async (
+  contentFile: string,
+  readInput: ReadInput,
+): Promise<string> => {
+  const text = await readContentFileText(contentFile, readInput);
+
+  const { content } = parseNoteText(text);
+
+  if (content.trim().length === 0) {
+    throw new Error(
+      `--content-file ${describeContentFile(contentFile)} has no content to update with.`,
+    );
+  }
+
+  return content;
+};
+
+// Resolves the parsed flags into the final title/content, before any request.
+const resolveUpdateContent = async (
+  { uuid, title, content, contentFile }: UpdateRecordArgs,
+  readInput: ReadInput,
+): Promise<ResolvedUpdateArgs> => {
+  if (contentFile === undefined) {
+    return { uuid, title, content };
+  }
+
+  return {
+    uuid,
+    title,
+    content: await loadContentFile(contentFile, readInput),
+  };
 };
 
 // Applies the edit and reports the result: the updated record (pretty or
@@ -441,7 +546,7 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
 // state honestly rather than claiming a transition that may not have
 // happened.
 const updateRecordAndReport = async (
-  { uuid, title, content }: UpdateRecordArgs,
+  { uuid, title, content }: ResolvedUpdateArgs,
   json: boolean,
 ): Promise<void> => {
   let updated: Record | null;
@@ -507,6 +612,7 @@ const updateRecordAndReport = async (
 const runUpdateCommand = async (
   args: string[],
   json: boolean,
+  readInput: ReadInput,
 ): Promise<void> => {
   // Parse via parseOrFailWithUsage, before the config check, so a bad flag or a
   // missing uuid fails on usage alone — mirrors runRecordsCommand's list path.
@@ -520,12 +626,23 @@ const runUpdateCommand = async (
     return;
   }
 
+  // Read the file or stdin before checkConfig, so an unreadable input fails as
+  // a usage error without touching config or the network.
+  let resolvedArgs: ResolvedUpdateArgs;
+
+  try {
+    resolvedArgs = await resolveUpdateContent(updateArgs, readInput);
+  } catch (error) {
+    failWithUsage(sanitizeForTerminal(messageFromError(error)), USAGE, json);
+    return;
+  }
+
   try {
     if (!(await checkConfig(json))) {
       return;
     }
 
-    await updateRecordAndReport(updateArgs, json);
+    await updateRecordAndReport(resolvedArgs, json);
   } catch (error) {
     // A systemic auth/5xx failure re-throws from updateRecord: surface its
     // classified, actionable message with a non-zero exit rather than the
