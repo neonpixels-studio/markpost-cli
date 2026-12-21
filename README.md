@@ -523,13 +523,25 @@ closes that gap the same way `sync:contract` and
 
 ## Releasing
 
-Releases are published by [`.github/workflows/release.yml`](.github/workflows/release.yml)
-when a `vX.Y.Z` or `vX.Y.Z-<preid>.N` tag is pushed. The workflow fails unless
-the tag matches the `version` in `package.json`, then runs lint, typecheck,
-`test:ci` and the packed-artifact smoke test ([`scripts/smoke-test-pack.sh`](scripts/smoke-test-pack.sh))
-before `npm stage publish --provenance`, which attaches a signed supply-chain
-attestation to the package. The workflow only **stages** the release: nothing
-reaches npm until a maintainer approves it with 2FA (step 3 below).
+Releases are driven by [Changesets](https://github.com/changesets/changesets)
+and [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs
+on every push to `main` and does one of two things:
+
+- **Changesets are pending:** it opens or updates a pull request titled
+  "Version Packages" that bumps `version` in `package.json` and adds the
+  pending changesets to `CHANGELOG.md`. It also starts CI on that branch,
+  because a pull request opened by the workflow doesn't trigger CI by itself.
+- **That pull request was merged:** `package.json` holds a version with no
+  `v<version>` tag yet, so the workflow runs lint, typecheck, `test:ci` and the
+  packed-artifact smoke test ([`scripts/smoke-test-pack.sh`](scripts/smoke-test-pack.sh)),
+  then `npm stage publish --provenance`, which attaches a signed supply-chain
+  attestation to the package. It then creates the `v<version>` tag and a GitHub
+  release with that version's changelog. The release is only **staged**:
+  nothing reaches npm until a maintainer approves it with 2FA (step 3 below).
+
+[`scripts/release-mode.mjs`](scripts/release-mode.mjs) makes that choice. The
+git tag, not npm, marks a version as released, because a staged version isn't
+on npm until it's approved.
 
 The npm dist-tag comes from the version, never from `publishConfig`:
 
@@ -539,19 +551,34 @@ The npm dist-tag comes from the version, never from `publishConfig`:
 | `0.1.0-alpha.0`        | `alpha`      | `npm i @markpost/cli@alpha` |
 | `2.0.0-rc.1`           | `rc`         | `npm i @markpost/cli@rc`    |
 
+The repository is in Changesets prerelease mode (`.changeset/pre.json`), so
+every release is the next `alpha` (`0.1.0-alpha.2`, `0.1.0-alpha.3`, ...). To
+leave the alpha, run `npx changeset pre exit` in a pull request; the next
+Version Packages pull request then releases a plain `X.Y.Z` to `latest`.
+
 To cut a release:
 
-1. On a branch, bump `version` in `package.json` (`npm run release:alpha` for
-   the next alpha), then open a PR and merge it to `main`.
-2. `git checkout main && git pull && npm run release:tag`. This creates and
-   pushes `v<version>` from `package.json`, so the tag always matches.
-   `node scripts/release-tag.mjs --dry-run` prints the commands without
-   running them. A tag pushed from a commit that isn't on `main` is rejected
-   by the workflow; delete it with `git push origin :v<version>`.
-3. Once the workflow passes, approve the staged release:
-   `npm stage list @markpost/cli` to find its stage id, then
+1. **Add a changeset** to any pull request that changes what users get: run
+   `npm run changeset`, choose `patch` for fixes and `minor` for everything
+   else (breaking changes included, while below 1.0), and write a one-line
+   summary for users. Commit the file it creates in `.changeset/`. Changes to
+   tests, docs or CI need none.
+2. **Merge to `main`.** The Version Packages pull request opens or updates.
+3. **Merge Version Packages.** The workflow stages the release, then tags it.
+   Approve it: `npm stage list @markpost/cli` to find its stage id, then
    `npm stage approve <stage-id>` (prompts for 2FA). To discard it instead,
-   run `npm stage reject <stage-id>`.
+   run `npm stage reject <stage-id>`, then delete the tag and GitHub release
+   (`gh release delete v<version> --cleanup-tag`).
+
+Never bump `version`, run `changeset version`, or push `v*` tags by hand. If
+the publish job fails before tagging, re-run the failed workflow; the next
+push to `main` also retries it.
+
+### One-time repository setup
+
+In **Settings > Actions > General > Workflow permissions**, enable **Allow
+GitHub Actions to create and approve pull requests**, or the Version Packages
+pull request can't be opened.
 
 ### One-time npm setup (trusted publishing, no token)
 
@@ -562,8 +589,8 @@ The publish job authenticates with GitHub OIDC (`id-token: write`), so no
    publisher to an existing package, so if it has never been published, do the
    very first publish by hand from a clean checkout of `main`, passing the
    dist-tag explicitly (`npm publish --access public --tag alpha` for an alpha
-   version). Don't push that version's tag afterwards: the workflow would try
-   to republish it and fail.
+   version). Then push its `v<version>` tag so the workflow treats that
+   version as released.
 2. On npmjs.com open the package, then **Settings > Trusted Publisher > GitHub
    Actions** and enter: organization `neonpixels-studio`, repository
    `markpost-cli`, workflow filename `release.yml`, environment blank. Under

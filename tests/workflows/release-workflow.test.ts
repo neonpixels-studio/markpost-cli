@@ -1,4 +1,4 @@
-// Guards the supply-chain properties of the tag-triggered release workflow.
+// Guards the supply-chain properties of the Changesets release workflow.
 // The YAML is checked as text (no YAML parser dependency) because the
 // properties are simple, line-level invariants.
 import { spawnSync } from "node:child_process";
@@ -13,6 +13,10 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 
 const workflow = readFileSync(
   `${REPO_ROOT}.github/workflows/release.yml`,
+  "utf-8",
+);
+const ciWorkflow = readFileSync(
+  `${REPO_ROOT}.github/workflows/ci.yml`,
   "utf-8",
 );
 
@@ -41,10 +45,22 @@ function runTagCheckWithEnv(env: NodeJS.ProcessEnv, ...args: string[]) {
 }
 
 describe("release workflow", () => {
-  it("triggers only on version tags", () => {
-    expect(workflow).toMatch(/on:\n {2}push:\n {4}tags: \["v\*\.\*\.\*"\]/);
-    expect(workflow).not.toMatch(
-      /workflow_dispatch|pull_request|schedule:|branches:|release:/,
+  it("triggers only on pushes to main", () => {
+    const triggers = workflow.split(/^on:\n/m)[1]?.split(/^\S/m)[0];
+    expect(triggers).toBe("  push:\n    branches: [main]\n\n");
+  });
+
+  it("runs each phase only in the mode the select-mode job picks", () => {
+    const bodies = jobBodies();
+    expect(bodies["select-mode"]).toContain(
+      "run: node scripts/release-mode.mjs",
+    );
+    expect(bodies["select-mode"]).toMatch(/fetch-depth: 0/);
+    expect(bodies.version).toMatch(
+      /needs: select-mode\n\s+if: needs\.select-mode\.outputs\.mode == 'version'/,
+    );
+    expect(bodies.verify).toMatch(
+      /needs: select-mode\n\s+if: needs\.select-mode\.outputs\.mode == 'publish'/,
     );
   });
 
@@ -60,7 +76,13 @@ describe("release workflow", () => {
 
   it("sets timeout-minutes on every job", () => {
     const bodies = jobBodies();
-    expect(Object.keys(bodies).sort()).toEqual(["publish", "verify"]);
+    expect(Object.keys(bodies).sort()).toEqual([
+      "publish",
+      "release",
+      "select-mode",
+      "verify",
+      "version",
+    ]);
     for (const body of Object.values(bodies)) {
       expect(body).toMatch(/^ {4}timeout-minutes: \d+$/m);
     }
@@ -75,9 +97,40 @@ describe("release workflow", () => {
 
   it("grants id-token: write only to the publish job", () => {
     const bodies = jobBodies();
+    for (const [name, body] of Object.entries(bodies)) {
+      if (name === "publish") {
+        continue;
+      }
+
+      expect(body, name).not.toMatch(/id-token/);
+    }
     expect(bodies.publish).toMatch(/id-token: write/);
-    expect(bodies.verify).not.toMatch(/id-token/);
     expect(bodies.publish).toMatch(/needs: verify/);
+  });
+
+  it("keeps repository write access out of the publish job", () => {
+    expect(jobBodies().publish).not.toMatch(/contents: write/);
+  });
+
+  it("tags and releases only after the release is staged", () => {
+    const release = jobBodies().release;
+    expect(release).toMatch(/needs: \[select-mode, verify, publish\]/);
+    expect(release).toMatch(/contents: write/);
+    expect(release).toContain("node scripts/changelog-section.mjs");
+    expect(release).toMatch(
+      /gh release create "v\$VERSION"[^\n]*--target "\$GITHUB_SHA"/,
+    );
+  });
+
+  it("starts CI on the Version Packages branch it opens", () => {
+    const version = jobBodies().version;
+    expect(version).toMatch(/changesets\/action\/version@/);
+    expect(version).toContain("script: npm run version-packages");
+    expect(version).toContain(
+      'gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$VERSION_BRANCH"',
+    );
+    expect(workflow).toMatch(/VERSION_BRANCH: changeset-release\/main/);
+    expect(ciWorkflow).toMatch(/^ {2}workflow_dispatch:/m);
   });
 
   it("publishes with provenance and no long-lived token", () => {
@@ -104,7 +157,7 @@ describe("release workflow", () => {
       /dist-tag: \$\{\{ steps\.tag-check\.outputs\.dist-tag \}\}/,
     );
     expect(bodies.verify).toMatch(
-      /id: tag-check\n\s+run: node scripts\/check-release-tag\.mjs/,
+      /id: tag-check\n\s+run: node scripts\/check-release-tag\.mjs "v\$VERSION"/,
     );
     expect(bodies.publish).toMatch(/npm stage publish[^\n]*--tag "\$DIST_TAG"/);
     expect(bodies.publish).toMatch(
@@ -112,17 +165,11 @@ describe("release workflow", () => {
     );
   });
 
-  it("checks the tag against package.json before installing dependencies", () => {
+  it("computes the dist-tag before installing dependencies", () => {
     const verify = jobBodies().verify;
     const tagCheck = verify.indexOf("scripts/check-release-tag.mjs");
     expect(tagCheck).toBeGreaterThan(-1);
     expect(tagCheck).toBeLessThan(verify.indexOf("npm ci"));
-  });
-
-  it("requires the tagged commit to be an ancestor of main", () => {
-    expect(jobBodies().verify).toContain(
-      'git merge-base --is-ancestor "$GITHUB_SHA" origin/main',
-    );
   });
 
   it("does not install dependencies or rebuild in the publish job", () => {
@@ -169,7 +216,7 @@ describe("release workflow", () => {
   it("runs lint, typecheck, test:ci and the pack smoke test", () => {
     const verify = jobBodies().verify;
     for (const command of [
-      "npm run lint",
+      "npm run lint:ci",
       "npm run typecheck",
       "npm run test:ci",
       "bash scripts/smoke-test-pack.sh",
