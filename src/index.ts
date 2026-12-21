@@ -75,7 +75,34 @@ import {
   removeLedgerEntries,
 } from "#src/libs/vault-ledger.js";
 import { resolveVaultRoot } from "#src/libs/vault-root.js";
-import { hasJsonFlag } from "#src/libs/output.js";
+import {
+  hasJsonFlag,
+  JSON_ERROR_FETCH_FAILED,
+  JSON_ERROR_USAGE,
+  printJsonError,
+  withoutJsonFlag,
+} from "#src/libs/output.js";
+import {
+  createSyncSummary,
+  printSyncSummary,
+  recordDeferred,
+  markFetched,
+  markFetching,
+  markStarted,
+  recordDeleted,
+  recordDryRunPlan,
+  recordMarkedSynced,
+  recordProblem,
+  recordThrownError,
+  recordUnsettled,
+  recordWritePhase,
+  reportFailureBeforeStart,
+  routeConsoleLogToStderr,
+  SYNC_PROBLEM_FETCH_FAILED,
+  SYNC_PROBLEM_PARTIAL_READ,
+  SYNC_PROBLEM_STOPPED,
+  SyncSummary,
+} from "#src/libs/sync-summary.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { runSyncWithAutoSchedule } from "#src/libs/scheduler.js";
 import { acquireSyncLock, SyncLock } from "#src/libs/sync-lock.js";
@@ -210,10 +237,14 @@ const DRY_RUN_FLAG = "--dry-run";
 const ONCE_FLAG = "--once";
 const SYNC_FLAGS = new Set([DRY_RUN_FLAG, ONCE_FLAG]);
 
+// Reason attached to the JSON failure object when the sync lock stops a run.
+const LOCK_HELD_REASON = "sync_lock_held";
+const LOCK_UNAVAILABLE_REASON = "sync_lock_unavailable";
+
 // The fetch/write/delete sync is destructive (it can delete server records),
 // so it must be requested explicitly by name — never triggered by a bare,
 // accidental `markpost`. Its usage lives here because the sync lives here.
-const SYNC_USAGE = `Usage: markpost sync [--dry-run] [--once]
+const SYNC_USAGE = `Usage: markpost sync [--dry-run] [--once] [--json]
 
   Fetch all pending records, write each to a markdown file, and (when
   autoDelete is enabled) delete the written records from the server
@@ -223,7 +254,10 @@ const SYNC_USAGE = `Usage: markpost sync [--dry-run] [--once]
   --once     Run a single pass and exit, even when autoSync is on (by default
              autoSync repeats the sync every 5 minutes until stopped). The
              exit code is non-zero if the pass failed, so cron can act on it:
-             */15 * * * * markpost sync --once`;
+             */15 * * * * markpost sync --once
+  --json     Print one JSON summary object per pass on stdout (one per line
+             when autoSync repeats the pass); progress and warnings go to
+             stderr. Exit codes are unchanged`;
 
 // Tokens in the command position that print top-level help instead of running
 // a command. `help` is only a command word — as a sub-argument it could be a
@@ -264,6 +298,27 @@ const COMMANDS = new Map<string, Command>([
   ["doctor", { run: runDoctorCommand, usage: DOCTOR_USAGE }],
 ]);
 
+function printUnexpectedArguments(
+  unexpectedArgs: string[],
+  json: boolean,
+): void {
+  process.exitCode = 1;
+
+  if (json) {
+    printJsonError(
+      JSON_ERROR_USAGE,
+      `Unexpected arguments: ${unexpectedArgs.join(" ")}`,
+      { usage: SYNC_USAGE },
+    );
+    return;
+  }
+
+  console.error(
+    chalk.redBright(`Unexpected arguments: ${unexpectedArgs.join(" ")}`),
+  );
+  console.error(SYNC_USAGE);
+}
+
 // The sync is the one destructive command, so it rejects unexpected arguments
 // (a typo, a stray flag) rather than ignoring them and silently fetching,
 // writing, and deleting server records. `--help`/`-h` are intercepted before
@@ -271,25 +326,31 @@ const COMMANDS = new Map<string, Command>([
 async function runSyncCommand(args: string[]): Promise<void> {
   const dryRun = args.includes(DRY_RUN_FLAG);
   const once = args.includes(ONCE_FLAG);
-  const unexpectedArgs = args.filter((arg) => !SYNC_FLAGS.has(arg));
+  const json = hasJsonFlag(args);
+  const unexpectedArgs = withoutJsonFlag(args).filter(
+    (arg) => !SYNC_FLAGS.has(arg),
+  );
 
   if (unexpectedArgs.length > 0) {
-    console.error(
-      chalk.redBright(`Unexpected arguments: ${unexpectedArgs.join(" ")}`),
-    );
-    console.error(SYNC_USAGE);
-    process.exitCode = 1;
+    printUnexpectedArguments(unexpectedArgs, json);
     return;
+  }
+
+  if (json) {
+    // Stdout carries the summary and nothing else, so the progress lines the
+    // sync prints with console.log go to stderr. Never undone: with autoSync
+    // on, later passes run from timers after this function has returned.
+    routeConsoleLogToStderr();
   }
 
   // A dry run writes and deletes nothing, so it neither takes the lock nor is
   // blocked by it, and leaves Ctrl-C to its default behavior.
   if (dryRun) {
-    await runSyncPasses({ dryRun, once, shutdown: NO_SHUTDOWN });
+    await runSyncPasses({ dryRun, once, json, shutdown: NO_SHUTDOWN });
     return;
   }
 
-  const lock = takeSyncLock();
+  const lock = takeSyncLock(json);
 
   if (!lock) {
     return;
@@ -304,7 +365,7 @@ async function runSyncCommand(args: string[]): Promise<void> {
   };
 
   try {
-    await runSyncPasses({ dryRun, once, shutdown });
+    await runSyncPasses({ dryRun, once, json, shutdown });
   } finally {
     // With autoSync on, the scheduler's timer re-enters the sync after this
     // returns. Keep the lock and handlers for that loop: both go at process
@@ -316,13 +377,22 @@ async function runSyncCommand(args: string[]): Promise<void> {
   }
 }
 
-function printLockError(message: string): void {
+// `jsonReason` is set only for a `--json` run, which reports the failure in the
+// JSON failure contract instead of prose.
+function printLockError(message: string, jsonReason?: string): void {
+  if (jsonReason) {
+    printJsonError(JSON_ERROR_FETCH_FAILED, sanitizeForTerminal(message), {
+      reason: jsonReason,
+    });
+    return;
+  }
+
   console.error(chalk.redBright(sanitizeForTerminal(message)));
 }
 
 // The lock, or `null` after reporting why this sync must not run: another sync
 // holds it, or the config directory cannot be written.
-function takeSyncLock(): SyncLock | null {
+function takeSyncLock(json: boolean): SyncLock | null {
   try {
     const result = acquireSyncLock(dirname(getConfigPath()));
 
@@ -336,10 +406,12 @@ function takeSyncLock(): SyncLock | null {
       : "";
     printLockError(
       `Another sync is running${holderDetail}. Nothing was synced. If no sync is running, delete ${result.path} and try again.`,
+      json ? LOCK_HELD_REASON : undefined,
     );
   } catch (error) {
     printLockError(
       `Could not take the sync lock: ${extractErrorMessage(error)}`,
+      json ? LOCK_UNAVAILABLE_REASON : undefined,
     );
   }
 
@@ -371,12 +443,15 @@ function reportLostLock(lock: SyncLock): boolean {
 async function runSyncPasses({
   dryRun,
   once,
+  json,
   shutdown,
 }: {
   dryRun: boolean;
   once: boolean;
+  json: boolean;
   shutdown: SyncShutdown;
 }): Promise<void> {
+  let passNumber = 0;
   const runPass = (passOptions: { once?: boolean }) =>
     shutdown.runPass(async () => {
       // No pass starts after a stop request or a lost lock, even one that
@@ -385,8 +460,11 @@ async function runSyncPasses({
         return false;
       }
 
+      passNumber += 1;
+
       return runDefaultSync({
         dryRun,
+        summary: createSyncSummary({ dryRun, pass: passNumber, json }),
         ...passOptions,
         shouldStop: shutdown.shouldStop,
       });
@@ -563,7 +641,7 @@ type WriteOutcome =
 type WriteRecordsResult = {
   written: WrittenRecord[];
   failed: FailedRecord[];
-  skipped: number;
+  skippedRecords: Record[];
   // uuids whose changed server revision was dropped in favor of a local vault
   // edit during a suffix/skip reuse. The caller warns about these and holds them
   // back from the server-side delete/mark-synced so the revision isn't lost
@@ -631,7 +709,7 @@ function writeRecords(
   // One collector shared across the batch: writeMarkdown adds a uuid whenever a
   // suffix/skip reuse drops a changed server revision for a local vault edit.
   const droppedServerChangeUuids = new Set<string>();
-  let skipped = 0;
+  const skippedRecords: Record[] = [];
 
   for (const record of records) {
     const outcome = writeRecordSafely(
@@ -649,14 +727,14 @@ function writeRecords(
     }
 
     if (outcome.status === "skipped") {
-      skipped += 1;
+      skippedRecords.push(record);
       continue;
     }
 
     failed.push({ record, error: outcome.error });
   }
 
-  return { written, failed, skipped, droppedServerChangeUuids };
+  return { written, failed, skippedRecords, droppedServerChangeUuids };
 }
 
 // End the write phase on the right indicator. A run where every record threw
@@ -964,10 +1042,12 @@ function reportDeleteOutcome(
   settleableRecords: WrittenRecord[],
   spinner: Spinner,
   writtenState: Map<string, WrittenRecordState>,
+  summary: SyncSummary,
 ): void {
   const requested = settleableRecords.length;
 
   if (deleteMeta.deleted === requested) {
+    recordDeleted(summary, settleableRecords);
     forgetSettledRecords(
       writtenState,
       settleableRecords.map(({ record }) => record.uuid),
@@ -975,6 +1055,10 @@ function reportDeleteOutcome(
     spinner.success(`Deleted ${deleteMeta.deleted} records!`);
     return;
   }
+
+  // The server returns a bare count, so which records survived is unknown:
+  // every requested record is reported as unsettled.
+  recordUnsettled(summary, settleableRecords);
 
   if (deleteMeta.deleted > requested || deleteMeta.deleted < 0) {
     spinner.error(
@@ -1001,7 +1085,10 @@ async function markWrittenRecordsSynced(
   writtenRecords: WrittenRecord[],
   spinner: Spinner,
   writtenState: Map<string, WrittenRecordState>,
-  { autoSyncEnabled }: { autoSyncEnabled: boolean },
+  {
+    autoSyncEnabled,
+    summary,
+  }: { autoSyncEnabled: boolean; summary: SyncSummary },
 ): Promise<boolean> {
   if (writtenRecords.length === 0) {
     return false;
@@ -1026,6 +1113,8 @@ async function markWrittenRecordsSynced(
     (_written, index) => outcomes[index] !== MARK_SYNCED,
   );
 
+  recordMarkedSynced(summary, settled);
+  recordUnsettled(summary, pending);
   rememberSettledFiles(writtenState, settled);
   forgetSettledRecords(
     writtenState,
@@ -1217,6 +1306,7 @@ function reportDryRunPlan(
   conflictStrategy: ConflictStrategy,
   autoDelete: boolean,
   settingsOk: boolean,
+  summary: SyncSummary,
 ): void {
   console.log(
     chalk.yellow(
@@ -1227,6 +1317,13 @@ function reportDryRunPlan(
   const previews = buildWritePreview(records, conflictStrategy);
   printWritePreview(previews);
   printServerPreview(previews, autoDelete, settingsOk);
+  recordDryRunPlan(summary, {
+    writes: previewedWrites(previews),
+    skips: previews.filter((preview) => preview.action === "skip"),
+    refusals: previews.filter((preview) => preview.action === "refuse"),
+    autoDelete,
+    settingsOk,
+  });
 
   if (hasRefusals(previews)) {
     process.exitCode = 1;
@@ -1246,12 +1343,14 @@ function reportDryRunPlan(
 async function runDefaultSync({
   dryRun = false,
   once = false,
+  summary,
   shouldStop = () => false,
 }: {
   dryRun?: boolean;
   once?: boolean;
+  summary: SyncSummary;
   shouldStop?: () => boolean;
-} = {}): Promise<boolean> {
+}): Promise<boolean> {
   // The spinner's own SIGINT/SIGTERM handler would exit mid-pass on the first
   // signal; the sync's shutdown handler decides when to exit instead. A dry run
   // installs no shutdown handler, so it keeps the spinner's cursor cleanup.
@@ -1281,9 +1380,11 @@ async function runDefaultSync({
     // A missing-config exit must never arm the auto-sync daemon, so return a
     // literal false rather than the `autoSync` initializer that merely happens
     // to still be false here.
-    if (!(await checkConfig())) {
+    if (!(await checkConfig(summary.json))) {
       return false;
     }
+
+    markStarted(summary);
 
     // Read settings up front so both write and delete honor the user's
     // markpost preferences. A failed read (`ok: false`) still writes (suffix
@@ -1346,7 +1447,9 @@ async function runDefaultSync({
     // `-2`/`-3` duplicates. The mark-synced step below moves each written
     // record out of `pending` so the next run skips it.
     spinner.start("Fetching records...");
+    markFetching(summary);
     const recordsResult = await fetchAllRecords({ status: PENDING_STATUS });
+    markFetched(summary);
 
     // A failed fetch must fail loud: reporting "No new records" and exiting 0
     // on a network/auth error silently masks a broken sync in cron. An empty
@@ -1355,6 +1458,7 @@ async function runDefaultSync({
       spinner.error(
         "Failed to fetch records from the server — nothing synced.",
       );
+      recordProblem(summary, SYNC_PROBLEM_FETCH_FAILED);
       process.exitCode = 1;
       return autoSync;
     }
@@ -1373,6 +1477,7 @@ async function runDefaultSync({
     // (error mark + non-zero exit) so cron never treats a truncated sync as a
     // clean one. The unfetched pages stay on the server for a later run.
     if (recordsResult.partial) {
+      recordProblem(summary, SYNC_PROBLEM_PARTIAL_READ);
       spinner.error(
         `Fetched ${allRecords.length} record(s), but a later page failed — more remain on the server. Re-run to collect them.`,
       );
@@ -1403,6 +1508,7 @@ async function runDefaultSync({
         conflictStrategy,
         autoDelete,
         settingsResult.ok,
+        summary,
       );
       reportIncompleteSync(recordsResult.partial);
       return false;
@@ -1417,6 +1523,7 @@ async function runDefaultSync({
         ),
       );
       // Incomplete, so a `sync --once && next-step` chain must not carry on.
+      recordProblem(summary, SYNC_PROBLEM_STOPPED);
       process.exitCode = 1;
       return false;
     }
@@ -1430,7 +1537,7 @@ async function runDefaultSync({
     const {
       written: writtenRecords,
       failed: failedRecords,
-      skipped: skippedCount,
+      skippedRecords,
       droppedServerChangeUuids,
     } = writeRecords(
       allRecords,
@@ -1439,6 +1546,11 @@ async function runDefaultSync({
       processSeenSlugs,
       processWrittenState,
     );
+    recordWritePhase(summary, {
+      written: writtenRecords,
+      skipped: skippedRecords,
+      failed: failedRecords,
+    });
     reportWriteOutcome(spinner, writtenRecords.length, failedRecords.length);
     writtenRecords.forEach(({ filePath }) => {
       console.log(chalk.dim(`  -> ${filePath}`));
@@ -1447,6 +1559,8 @@ async function runDefaultSync({
     // Surface records the `skip` strategy left unwritten: they stay on the
     // server (they're excluded from the delete below), so the user needs to
     // know they weren't synced rather than silently losing count of them.
+    const skippedCount = skippedRecords.length;
+
     if (skippedCount > 0) {
       console.log(
         chalk.yellow(
@@ -1463,6 +1577,7 @@ async function runDefaultSync({
     // safe to settle.
     const { settleable: settleableRecords, deferred: deferredRecords } =
       partitionDeferredRecords(writtenRecords, droppedServerChangeUuids);
+    recordDeferred(summary, deferredRecords);
     reportDeferredServerChanges(deferredRecords);
 
     // Settings unreadable: autoDelete is forced off above and we don't know
@@ -1481,6 +1596,7 @@ async function runDefaultSync({
           "  Settings unreadable — records left pending; their files are reused while this process runs and re-created on a fresh run, until settings are readable.",
         ),
       );
+      recordUnsettled(summary, settleableRecords);
       reportIncompleteSync(recordsResult.partial);
       return autoSync;
     }
@@ -1493,7 +1609,7 @@ async function runDefaultSync({
         settleableRecords,
         spinner,
         processWrittenState,
-        { autoSyncEnabled: autoSync },
+        { autoSyncEnabled: autoSync, summary },
       );
       reportIncompleteSync(recordsResult.partial);
       // A permanent mark-synced failure (dead token / forbidden account) recurs
@@ -1559,6 +1675,7 @@ async function runDefaultSync({
       spinner.error(
         `Failed to delete records from the server — they were written locally but remain on the server.${daemonClause}`,
       );
+      recordUnsettled(summary, settleableRecords);
       process.exitCode = 1;
       // Don't keep rescheduling into a known-permanent failure; a transient one
       // still retries next pass.
@@ -1575,12 +1692,15 @@ async function runDefaultSync({
       settleableRecords,
       spinner,
       processWrittenState,
+      summary,
     );
 
     reportIncompleteSync(recordsResult.partial);
     return autoSync;
   } catch (error) {
     process.exitCode = 1;
+    recordThrownError(summary, error);
+    reportFailureBeforeStart(summary, error);
 
     // A systemic API failure (expired/invalid token, rate limit, 5xx) doomed
     // the whole read. Route the classified, actionable detail (e.g. "run
@@ -1621,5 +1741,7 @@ async function runDefaultSync({
       unsettledUuidsBeforeThisPass,
       processWrittenState,
     );
+
+    printSyncSummary(summary, Number(process.exitCode ?? 0));
   }
 }

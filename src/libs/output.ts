@@ -56,6 +56,21 @@ export const printJson = (value: unknown): void => {
   console.log(escapeResidualControls(json));
 };
 
+// One compact JSON document on a single line, safe for a line-oriented
+// consumer (`jq`, a log shipper): JSON.stringify never emits a raw newline, so
+// the line boundary is the document boundary. Returned rather than printed so
+// the caller picks the stream (the sync summary writes it straight to stdout
+// while console.log is rerouted to stderr).
+export const toJsonLine = (value: unknown): string => {
+  const json = JSON.stringify(value);
+
+  if (json === undefined) {
+    throw new Error("Cannot print a non-serializable value as JSON.");
+  }
+
+  return escapeResidualControls(json);
+};
+
 // Machine-readable `error` codes for the unified `--json` failure contract. A
 // `--json` consumer switches on these, so they are part of the CLI's public
 // contract and must stay stable — see README "JSON failure contract". Every

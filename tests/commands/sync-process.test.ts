@@ -41,6 +41,7 @@ const PASS_SETTLED = /Deleted 1 records!/;
 type RunningCli = {
   child: ChildProcess;
   output: () => string;
+  stdout: () => string;
   waitForOutput: (pattern: RegExp) => Promise<void>;
   waitForExit: () => Promise<number | null>;
 };
@@ -105,11 +106,15 @@ describe("markpost sync as a real process", () => {
     );
     started.push(child);
     let collected = "";
+    let collectedStdout = "";
     const listeners = new Set<() => void>();
     const collect = (chunk: Buffer): void => {
       collected += chunk.toString("utf8");
       listeners.forEach((listener) => listener());
     };
+    child.stdout?.on("data", (chunk: Buffer) => {
+      collectedStdout += chunk.toString("utf8");
+    });
     child.stdout?.on("data", collect);
     child.stderr?.on("data", collect);
 
@@ -137,6 +142,7 @@ describe("markpost sync as a real process", () => {
     return {
       child,
       output: () => collected,
+      stdout: () => collectedStdout,
       waitForExit: () => withTimeout(exited, "the process to exit"),
       waitForOutput: (pattern) =>
         withTimeout(
@@ -258,6 +264,41 @@ describe("markpost sync as a real process", () => {
       expect(exitCode).toBe(0);
       expect(vaultFiles()).toEqual(["hello.md"]);
       expect(existsSync(lockPath())).toBe(false);
+    }, 60_000);
+  });
+
+  describe("--json", () => {
+    it("prints exactly one JSON object on stdout and keeps the spinner on stderr", async () => {
+      server = await startFakeMarkpostServer([RECORD], { autoSync: true });
+
+      const sync = run(["sync", "--once", "--json"]);
+
+      expect(await sync.waitForExit()).toBe(0);
+      const summary = JSON.parse(sync.stdout());
+      expect(summary).toMatchObject({
+        dryRun: false,
+        pass: 1,
+        exitCode: 0,
+        problems: [],
+        written: [{ uuid: RECORD.uuid }],
+        deleted: [{ uuid: RECORD.uuid }],
+      });
+      expect(sync.stdout().trim().split("\n")).toHaveLength(1);
+      expect(sync.output()).toMatch(/Deleted 1 records!/);
+    }, 60_000);
+
+    it("reports a held lock as a JSON failure with nothing on stdout", async () => {
+      server = await startFakeMarkpostServer([RECORD], { autoSync: true });
+      const first = run(["sync"]);
+      await first.waitForOutput(PASS_SETTLED);
+
+      const second = run(["sync", "--once", "--json"]);
+
+      expect(await second.waitForExit()).toBe(1);
+      expect(second.stdout()).toBe("");
+      expect(second.output()).toMatch(/"reason":"sync_lock_held"/);
+
+      await stopForcefully(first);
     }, 60_000);
   });
 
