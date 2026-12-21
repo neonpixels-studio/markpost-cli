@@ -16,13 +16,14 @@ const PACKAGE_JSON_PATH = fileURLToPath(
 
 const MIT_LICENSE_IDENTIFIER = "MIT";
 const MIT_LICENSE_HEADING = "MIT License";
+const MIT_PERMISSION_CLAUSE = "Permission is hereby granted, free of charge";
 const LICENSE_PATH = fileURLToPath(new URL("../LICENSE", import.meta.url));
 
 function readPackageJson(): {
   bin?: Record<string, string> | string;
   description?: string;
-  license?: string;
   files?: string[];
+  license?: string;
   scripts?: Record<string, string>;
 } {
   return JSON.parse(readFileSync(PACKAGE_JSON_PATH, "utf-8"));
@@ -99,9 +100,11 @@ describe("package.json publish configuration", () => {
     const { license } = readPackageJson();
 
     expect(license).toBe(MIT_LICENSE_IDENTIFIER);
-    expect(readFileSync(LICENSE_PATH, "utf-8")).toMatch(
-      new RegExp(`^${MIT_LICENSE_HEADING}`),
-    );
+
+    const licenseText = readFileSync(LICENSE_PATH, "utf-8");
+
+    expect(licenseText.startsWith(MIT_LICENSE_HEADING)).toBe(true);
+    expect(licenseText).toContain(MIT_PERMISSION_CLAUSE);
   });
 
   it("allowlists every bin target directory via the files field", () => {
