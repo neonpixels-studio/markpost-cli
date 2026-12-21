@@ -5,7 +5,7 @@
 // cleans and rebuilds it, `npm pack`/`npm publish` packs the repo's source
 // tree instead and installers get a package with no working `dist/index.js`.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -14,8 +14,12 @@ const PACKAGE_JSON_PATH = fileURLToPath(
   new URL("../package.json", import.meta.url),
 );
 
+const LICENSE_PATH = fileURLToPath(new URL("../LICENSE", import.meta.url));
+
 function readPackageJson(): {
   bin?: Record<string, string> | string;
+  description?: string;
+  license?: string;
   files?: string[];
   scripts?: Record<string, string>;
 } {
@@ -83,6 +87,20 @@ function cleanCommandPattern(binRoot: string): RegExp {
 }
 
 describe("package.json publish configuration", () => {
+  it("has a non-empty description for the npm listing", () => {
+    const { description } = readPackageJson();
+
+    expect(description?.trim()).toBeTruthy();
+  });
+
+  it("declares a real license and ships a LICENSE file", () => {
+    const { license } = readPackageJson();
+
+    expect(license).toBeTruthy();
+    expect(license).not.toBe("UNLICENSED");
+    expect(existsSync(LICENSE_PATH)).toBe(true);
+  });
+
   it("allowlists every bin target directory via the files field", () => {
     const packageJson = readPackageJson();
     const packedRoots = packedTopLevelRoots(packageJson.files);
@@ -149,6 +167,23 @@ describe("package.json publish configuration", () => {
       for (const binTarget of binTargets(packageJson.bin)) {
         expect(packedPaths).toContain(binTarget.replace(/^\.\//, ""));
       }
+    },
+    PACK_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "packs the LICENSE file",
+    () => {
+      const packOutput = execFileSync("npm", ["pack", "--dry-run", "--json"], {
+        cwd: REPO_ROOT,
+        encoding: "utf-8",
+        shell: process.platform === "win32",
+      });
+      const [packResult] = JSON.parse(packOutput) as [
+        { files: { path: string }[] },
+      ];
+
+      expect(packResult.files.map((file) => file.path)).toContain("LICENSE");
     },
     PACK_TEST_TIMEOUT_MS,
   );
