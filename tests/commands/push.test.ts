@@ -1335,6 +1335,25 @@ describe("runPushCommand with notes inside the output directory", () => {
     expect(process.exitCode).toBeUndefined();
   });
 
+  it("does not create a record when the placement lookup fails", async () => {
+    const { createRecord, runPushCommand } = await arrange(null, [
+      "idea.md",
+      "other.md",
+    ]);
+    const { findVaultPlacement } = await import("#src/libs/vault-placement.js");
+    vi.mocked(findVaultPlacement).mockImplementationOnce(() => {
+      throw new Error("EACCES: permission denied");
+    });
+
+    await runPushCommand(["idea.md", "other.md"]);
+
+    expect(createRecord).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to push "idea.md": EACCES'),
+    );
+    expect(process.exitCode).toBe(1);
+  });
+
   it("never looks up a placement for stdin", async () => {
     const { runPushCommand } = await arrange({ filePath: "idea.md" });
     const { findVaultPlacement } = await import("#src/libs/vault-placement.js");

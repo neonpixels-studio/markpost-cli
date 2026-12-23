@@ -170,6 +170,13 @@ export const assertSafeServerFilePath = (filePath: string): void => {
   );
 };
 
+// `target` relative to `directory` with the `/` separators markpost stores, on
+// every platform.
+export const toSlashRelativePath = (
+  directory: string,
+  target: string,
+): string => relative(directory, target).split(sep).join(PATH_SEPARATOR);
+
 export const isOutside = (directory: string, target: string): boolean => {
   const relativePath = relative(directory, target);
 

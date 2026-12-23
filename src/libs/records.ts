@@ -433,6 +433,8 @@ export type SyncedFile = {
   filePath: string | null;
 };
 
+// Unlike PATCH, which stamps `syncedAt` itself and rejects a client value,
+// markpost's POST stores what is sent and never fills it in.
 const buildSyncedAttributes = ({ filePath }: SyncedFile) => {
   const synced = { status: SYNCED_STATUS, syncedAt: new Date().toISOString() };
 

@@ -1,14 +1,13 @@
 import { realpathSync } from "node:fs";
-import { relative, sep } from "node:path";
 import {
   filePathViolation,
   isOutside,
+  toSlashRelativePath,
   type FilePathViolation,
 } from "#src/libs/filePathSafety.js";
 import { getOutputDirectory } from "#src/libs/markdown.js";
 import { resolveVaultRoot } from "#src/libs/vault-root.js";
 
-const VAULT_PATH_SEPARATOR = "/";
 const MISSING_PATH_ERROR_CODE = "ENOENT";
 
 // Where a note that already lives in the vault sits. `filePath` is null when
@@ -62,7 +61,5 @@ export const findVaultPlacement = (filePath: string): VaultPlacement | null => {
     return null;
   }
 
-  return placementFor(
-    relative(root, realFilePath).split(sep).join(VAULT_PATH_SEPARATOR),
-  );
+  return placementFor(toSlashRelativePath(root, realFilePath));
 };

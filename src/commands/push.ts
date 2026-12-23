@@ -31,6 +31,8 @@ export const USAGE = `Usage: markpost push [--dry-run] <path...>
              The title is the note's first "# " heading, else "Note <timestamp>".
              Frontmatter and tags are handled as for a file. Use it at most once
              and not alongside other paths (\`--\` makes a literal "-" file)
+             A file inside the output directory is saved as already synced
+             (stdin and other files stay pending for the next sync)
   --dry-run  Preview the resolved files (and any missing/unreadable inputs)
              without creating any records`;
 

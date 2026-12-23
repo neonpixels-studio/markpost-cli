@@ -7,15 +7,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import {
-  basename,
-  dirname,
-  extname,
-  isAbsolute,
-  relative,
-  resolve,
-  sep,
-} from "node:path";
+import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import slugify from "@sindresorhus/slugify";
@@ -31,6 +23,7 @@ import {
   filePathViolation,
   isLegacyLocalFilePath,
   resolveWithinVault,
+  toSlashRelativePath,
 } from "#src/libs/filePathSafety.js";
 import { Record } from "#src/types/records.types.js";
 import {
@@ -39,10 +32,6 @@ import {
 } from "#src/types/settings.types.js";
 
 const MARKDOWN_EXTENSION = ".md";
-// markpost builds `record.filePath` with `/` separators (see
-// src/types/records.types.ts); the CLI splits on it to validate each segment
-// and never treats a backslash as a separator (a `\` is rejected outright).
-const VAULT_PATH_SEPARATOR = "/";
 // Shown in a refused dry-run entry when the server sent no file path.
 const NO_SERVER_FILE_PATH = "(none)";
 const FIRST_COLLISION_SUFFIX = 2;
@@ -173,9 +162,7 @@ const relativePathInsideVault = (
     return null;
   }
 
-  const recovered = relative(resolve(outputDirectory), legacyPath)
-    .split(sep)
-    .join(VAULT_PATH_SEPARATOR);
+  const recovered = toSlashRelativePath(resolve(outputDirectory), legacyPath);
 
   return filePathViolation(recovered) === null ? recovered : null;
 };
@@ -269,9 +256,7 @@ const pathKey = (path: string): string => path.toLowerCase();
 export const toVaultRelativePath = (absolutePath: string): string => {
   const outputDirectory = resolve(getOutputDirectory());
 
-  return relative(outputDirectory, absolutePath)
-    .split(/[\\/]/)
-    .join(VAULT_PATH_SEPARATOR);
+  return toSlashRelativePath(outputDirectory, absolutePath);
 };
 
 const isFileAlreadyExistsError = (error: unknown): boolean => {
