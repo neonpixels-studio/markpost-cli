@@ -1307,9 +1307,7 @@ describe("runPushCommand with notes inside the output directory", () => {
     await runPushCommand(["idea.md", "other.md"]);
 
     expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Not pushed "idea.md": already pushed or synced',
-      ),
+      expect.stringContaining('Not pushed "idea.md": already pushed or synced'),
     );
     expect(createRecord).toHaveBeenCalledTimes(2);
     expect(process.exitCode).toBe(1);
@@ -1351,10 +1349,7 @@ describe("runPushCommand with notes inside the output directory", () => {
 
   it.each([
     ["a timeout", async () => new (await apiModule()).ApiTimeoutError("url")],
-    [
-      "a 5xx",
-      async () => new (await apiModule()).ApiRequestError("Boom", 500),
-    ],
+    ["a 5xx", async () => new (await apiModule()).ApiRequestError("Boom", 500)],
   ])("releases the path after %s", async (_outcome, buildError) => {
     const { createRecord, runPushCommand } = await arrange({
       filePath: "idea.md",

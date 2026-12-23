@@ -96,16 +96,18 @@ before the comparison with the output directory.
   record is created as `synced`, with its path relative to the output directory
   (forward slashes on every platform). The next `sync` neither writes it again
   nor deletes it from the server. Pushing the same path again (or a file that
-  `sync` wrote and whose record is still on the server) creates nothing: markpost
-  answers `409 Conflict`, `push` reports the note as already pushed or synced and
-  exits non-zero, and edits to the file are not uploaded. Paths are compared
-  ignoring case. Editing the record on the server (the web app or
-  `markpost records update`) queues it as `pending` again, and the next `sync`
-  treats your file as an existing one under `conflictStrategy`: `suffix` writes a
-  `-2` copy, `overwrite` replaces your file, and `skip` leaves it. If markpost cannot store the path (a `.markdown` or
-  other non-`.md` extension, or characters such as `?` or `:` in a name), the
-  record is still created as `synced`, without a path, `push` warns, and pushing
-  it again creates another record.
+  `sync` wrote and whose record is still on the server) creates nothing:
+  markpost answers `409 Conflict`, `push` reports the note as already pushed or
+  synced and exits non-zero (if you never pushed or synced that note, another
+  record holds the path: rename the file), and edits to the file are not
+  uploaded. Paths are compared ignoring case. Editing the record on the server
+  (the web app or `markpost records update`) queues it as `pending` again, and
+  the next `sync` treats your file as an existing one under `conflictStrategy`:
+  `suffix` writes a `-2` copy, `overwrite` replaces your file, and `skip` leaves
+  it. If markpost cannot store the path (a `.markdown` or other non-`.md`
+  extension, or characters such as `?` or `:` in a name), the record is still
+  created as `synced`, without a path, `push` warns, and pushing it again
+  creates another record.
 - **Outside the output directory, or from stdin.** The record is created as
   `pending`, and the next `sync` writes it into the vault.
 
