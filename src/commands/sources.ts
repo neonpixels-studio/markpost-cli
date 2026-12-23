@@ -1288,6 +1288,16 @@ const colorizeSignatureStatus = (
   return (colorize ?? chalk.yellowBright)(displayText);
 };
 
+// Printed after the preview so a passing test on a paused source doesn't end
+// looking healthy.
+const printTestWarning = (warning: SourceTestResult["warning"]): void => {
+  if (!warning) {
+    return;
+  }
+
+  warnMessage(sanitizeForTerminal(warning));
+};
+
 // Every field here is untrusted API output, so each is stripped of control/ANSI
 // escapes before printing (see terminal.ts), exactly as `printSource` does.
 // `content` is coerced to a single line by the single-line sanitizer, which is
@@ -1303,16 +1313,6 @@ const colorizeSignatureStatus = (
 // `not_verifiable` result is a legitimate, successfully-reported outcome; the
 // caller distinguishes them by reading the colored/JSON status, not the exit
 // code.
-// Printed after the preview so a passing test on a paused source doesn't end
-// looking healthy.
-const printTestWarning = (warning: SourceTestResult["warning"]): void => {
-  if (!warning) {
-    return;
-  }
-
-  warnMessage(sanitizeForTerminal(warning));
-};
-
 const printTestResult = (result: SourceTestResult): void => {
   const { signatureCheck, fieldMapping } = result;
   const tags = Array.isArray(fieldMapping.tags) ? fieldMapping.tags : [];
