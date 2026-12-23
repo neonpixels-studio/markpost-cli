@@ -18,6 +18,8 @@ import {
   STDIN_ARGUMENT,
   STDIN_LABEL,
 } from "#src/libs/stdin.js";
+import { findVaultPlacement } from "#src/libs/vault-placement.js";
+import type { VaultPlacement } from "#src/libs/vault-placement.js";
 import type { ReadInput, ParsedNote } from "#src/libs/stdin.js";
 
 export const USAGE = `Usage: markpost push [--dry-run] <path...>
@@ -46,6 +48,9 @@ const FLAG_PREFIX = "--";
 // literal path, even if it starts with dashes — the standard escape hatch for a
 // file whose name would otherwise look like a flag (e.g. `push -- --notes.md`).
 const OPTIONS_END = "--";
+
+// markpost answers 409 when another record already uses the file path sent.
+const CONFLICT_STATUS_CODE = 409;
 
 // `systemicError` is set only when this file failed for a reason that will
 // recur for every other file (auth/5xx). Carrying it on the result rather than
@@ -105,27 +110,72 @@ const warnIfTagsLineUnparseable = (
   );
 };
 
-// One thing to push: a label for output plus a loader, so files and piped
-// stdin share the same push, error and summary handling.
+const warnIfPathUnstorable = (
+  filePath: string,
+  placement: VaultPlacement | null,
+): void => {
+  if (!placement || placement.filePath !== null) {
+    return;
+  }
+
+  console.error(
+    chalk.yellow(
+      sanitizeForTerminal(
+        `Warning: markpost cannot store the path of "${filePath}" (${placement.violation}); it was saved as synced without one, so pushing it again creates another record.`,
+      ),
+    ),
+  );
+};
+
+const isAlreadyPushed = (
+  error: unknown,
+  placement: VaultPlacement | null,
+): boolean =>
+  Boolean(placement?.filePath) &&
+  error instanceof ApiRequestError &&
+  error.statusCode === CONFLICT_STATUS_CODE;
+
+const describePushFailure = (
+  filePath: string,
+  error: unknown,
+  placement: VaultPlacement | null,
+): string => {
+  if (isAlreadyPushed(error, placement)) {
+    return `Already pushed "${filePath}": a record already uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated.`;
+  }
+
+  return `Failed to push "${filePath}": ${describeRequestRejection(error)}`;
+};
+
+// One thing to push: a label for output plus loaders, so files and piped
+// stdin share the same push, error and summary handling. `locate` finds a note
+// that is already in the vault; stdin never is.
 interface PushTarget {
   filePath: string;
   load: () => ParsedNote;
+  locate: () => VaultPlacement | null;
 }
 
 const fileTarget = (filePath: string): PushTarget => ({
   filePath,
   load: () => readMarkdown(filePath),
+  locate: () => findVaultPlacement(filePath),
 });
 
 const pushFile = async ({
   filePath,
   load,
+  locate,
 }: PushTarget): Promise<PushResult> => {
+  let placement: VaultPlacement | null = null;
+
   try {
     const { title, content, tags, tagsLineUnparseable } = load();
     warnIfTagsLineUnparseable(filePath, tagsLineUnparseable);
 
-    const record = await createRecord(title, content, tags);
+    placement = locate();
+
+    const record = await createRecord(title, content, tags, placement);
 
     if (!record) {
       console.error(
@@ -143,6 +193,7 @@ const pushFile = async ({
         sanitizeForTerminal(`Pushed "${record.title}" (${record.uuid})`),
       ),
     );
+    warnIfPathUnstorable(filePath, placement);
     return { filePath, pushed: true };
   } catch (error) {
     // A timeout must abort the whole batch, not be logged per-file and
@@ -160,9 +211,7 @@ const pushFile = async ({
 
     console.error(
       chalk.redBright(
-        sanitizeForTerminal(
-          `Failed to push "${filePath}": ${describeRequestRejection(error)}`,
-        ),
+        sanitizeForTerminal(describePushFailure(filePath, error, placement)),
       ),
     );
     return { filePath, pushed: false };
@@ -313,7 +362,9 @@ const pushStdin = async (
     return;
   }
 
-  const run = await pushFiles([{ filePath: STDIN_LABEL, load: () => note }]);
+  const run = await pushFiles([
+    { filePath: STDIN_LABEL, load: () => note, locate: () => null },
+  ]);
   reportSummary(run, 0);
 };
 

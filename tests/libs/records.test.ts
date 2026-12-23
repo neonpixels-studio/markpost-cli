@@ -996,6 +996,39 @@ describe("createRecord", () => {
     );
   });
 
+  const sentAttributes = () => {
+    const [, init] = vi.mocked(global.fetch).mock.calls[0];
+    return JSON.parse(String(init?.body)).data.attributes;
+  };
+
+  it("creates a vault file as synced with its path", async () => {
+    mockFetch({ data: { attributes: mockRecord } });
+    await createRecord("Test Title", "Test Content", [], {
+      filePath: "projects/idea.md",
+    });
+
+    expect(sentAttributes()).toEqual({
+      title: "Test Title",
+      content: "Test Content",
+      status: "synced",
+      syncedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      filePath: "projects/idea.md",
+    });
+  });
+
+  it("omits a file path markpost cannot store but stays synced", async () => {
+    mockFetch({ data: { attributes: mockRecord } });
+    await createRecord("Test Title", "Test Content", ["a"], { filePath: null });
+
+    expect(sentAttributes()).toEqual({
+      title: "Test Title",
+      content: "Test Content",
+      tags: ["a"],
+      status: "synced",
+      syncedAt: expect.any(String),
+    });
+  });
+
   it("re-throws the server detail when the response contains errors", async () => {
     mockFetch(
       { data: { errors: [{ title: "Error", detail: "Bad request" }] } },

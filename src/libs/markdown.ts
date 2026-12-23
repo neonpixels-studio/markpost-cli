@@ -113,7 +113,7 @@ export const hashContent = (content: string): string => {
 // existsSync/mkdirSync/resolve would otherwise treat as a literal folder in the
 // cwd. Expand it here — the one read seam both ensureOutputDirectory and
 // requireOutputDirectory go through — so every writer sees the real path.
-const getOutputDirectory = () => {
+export const getOutputDirectory = () => {
   const configured =
     readEnvSetting("outputDirectory")?.value ??
     (config.get("outputDirectory") as string);

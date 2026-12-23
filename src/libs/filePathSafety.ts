@@ -170,7 +170,7 @@ export const assertSafeServerFilePath = (filePath: string): void => {
   );
 };
 
-const isOutside = (directory: string, target: string): boolean => {
+export const isOutside = (directory: string, target: string): boolean => {
   const relativePath = relative(directory, target);
 
   return (

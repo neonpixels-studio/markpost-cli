@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Record } from "#src/types/records.types.js";
+import type { VaultPlacement } from "#src/libs/vault-placement.js";
 
 vi.mock("#src/libs/config.js", () => ({
   checkConfig: vi.fn().mockResolvedValue(true),
@@ -8,6 +9,9 @@ vi.mock("#src/libs/config.js", () => ({
 vi.mock("#src/libs/records.js", () => ({ createRecord: vi.fn() }));
 vi.mock("#src/libs/markdown.js", () => ({ readMarkdown: vi.fn() }));
 vi.mock("#src/libs/files.js", () => ({ resolveMarkdownInputs: vi.fn() }));
+vi.mock("#src/libs/vault-placement.js", () => ({
+  findVaultPlacement: vi.fn(() => null),
+}));
 vi.mock("chalk", () => ({
   default: {
     redBright: vi.fn((value: unknown) => value),
@@ -106,7 +110,12 @@ describe("runPushCommand", () => {
 
     expect(checkConfig).toHaveBeenCalled();
     expect(readMarkdown).toHaveBeenCalledWith("./notes/test-title.md");
-    expect(createRecord).toHaveBeenCalledWith("Test Title", "Test Content", []);
+    expect(createRecord).toHaveBeenCalledWith(
+      "Test Title",
+      "Test Content",
+      [],
+      null,
+    );
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining('Pushed "Test Title" (abc-123)'),
     );
@@ -136,10 +145,12 @@ describe("runPushCommand", () => {
 
     await runPushCommand(["./notes/test-title.md"]);
 
-    expect(createRecord).toHaveBeenCalledWith("Test Title", "Test Content", [
-      "ci",
-      "deploy",
-    ]);
+    expect(createRecord).toHaveBeenCalledWith(
+      "Test Title",
+      "Test Content",
+      ["ci", "deploy"],
+      null,
+    );
   });
 
   // Regression coverage for issue #195: a frontmatter tags line that no
@@ -172,7 +183,12 @@ describe("runPushCommand", () => {
         'Warning: tags in "./notes/test-title.md" could not be parsed',
       ),
     );
-    expect(createRecord).toHaveBeenCalledWith("Test Title", "Test Content", []);
+    expect(createRecord).toHaveBeenCalledWith(
+      "Test Title",
+      "Test Content",
+      [],
+      null,
+    );
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining('Pushed "Test Title" (abc-123)'),
     );
@@ -201,7 +217,12 @@ describe("runPushCommand", () => {
     await runPushCommand(["./notes/test-title.md"]);
 
     expect(console.error).not.toHaveBeenCalled();
-    expect(createRecord).toHaveBeenCalledWith("Test Title", "Test Content", []);
+    expect(createRecord).toHaveBeenCalledWith(
+      "Test Title",
+      "Test Content",
+      [],
+      null,
+    );
   });
 
   it("does not warn when readMarkdown explicitly reports tagsLineUnparseable: false", async () => {
@@ -225,9 +246,12 @@ describe("runPushCommand", () => {
     await runPushCommand(["./notes/test-title.md"]);
 
     expect(console.error).not.toHaveBeenCalled();
-    expect(createRecord).toHaveBeenCalledWith("Test Title", "Test Content", [
-      "ci",
-    ]);
+    expect(createRecord).toHaveBeenCalledWith(
+      "Test Title",
+      "Test Content",
+      ["ci"],
+      null,
+    );
   });
 
   // checkConfig signals failure by resolving false rather than terminating the
@@ -1036,7 +1060,12 @@ describe("runPushCommand with stdin (`push -`)", () => {
 
     await runPushCommand(["-"], async () => text);
 
-    expect(createRecord).toHaveBeenCalledWith("My Note", "body\n", ["a", "b"]);
+    expect(createRecord).toHaveBeenCalledWith(
+      "My Note",
+      "body\n",
+      ["a", "b"],
+      null,
+    );
     expect(resolveMarkdownInputs).not.toHaveBeenCalled();
     expect(console.log).toHaveBeenCalledWith('Pushed "My Note" (u-1)');
     expect(process.exitCode).toBeUndefined();
@@ -1052,6 +1081,7 @@ describe("runPushCommand with stdin (`push -`)", () => {
       expect.stringMatching(/^Note \d{4}-\d{2}-\d{2}T/),
       "just text",
       [],
+      null,
     );
   });
 
@@ -1189,7 +1219,7 @@ describe("runPushCommand with stdin (`push -`)", () => {
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('tags in "<stdin>" could not be parsed'),
     );
-    expect(createRecord).toHaveBeenCalledWith("T", "body\n", []);
+    expect(createRecord).toHaveBeenCalledWith("T", "body\n", [], null);
   });
 
   it("reports a createRecord failure under the <stdin> label", async () => {
@@ -1202,5 +1232,115 @@ describe("runPushCommand with stdin (`push -`)", () => {
       expect.stringContaining('Failed to push "<stdin>"'),
     );
     expect(process.exitCode).toBe(1);
+  });
+});
+
+describe("runPushCommand with notes inside the output directory", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    process.exitCode = undefined;
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+  });
+
+  const arrange = async (
+    placement: VaultPlacement | null,
+    files = ["idea.md"],
+  ) => {
+    const { createRecord } = await import("#src/libs/records.js");
+    const { readMarkdown } = await import("#src/libs/markdown.js");
+    const { resolveMarkdownInputs } = await import("#src/libs/files.js");
+    const { findVaultPlacement } = await import("#src/libs/vault-placement.js");
+    vi.mocked(resolveMarkdownInputs).mockReturnValue({
+      files,
+      missing: [],
+      skipped: [],
+    });
+    vi.mocked(readMarkdown).mockReturnValue({
+      title: "idea",
+      content: "body",
+      tags: [],
+    });
+    vi.mocked(findVaultPlacement).mockReturnValue(placement);
+    vi.mocked(createRecord).mockResolvedValue(mockRecord);
+    const { runPushCommand } = await import("#src/commands/push.js");
+
+    return { createRecord, runPushCommand };
+  };
+
+  const conflict = async () => {
+    const { ApiRequestError } = await import("#src/libs/api.js");
+
+    return new ApiRequestError("Conflict: path in use", 409);
+  };
+
+  it("passes the vault placement to createRecord", async () => {
+    const { createRecord, runPushCommand } = await arrange({
+      filePath: "idea.md",
+    });
+
+    await runPushCommand(["idea.md"]);
+
+    expect(createRecord).toHaveBeenCalledWith("idea", "body", [], {
+      filePath: "idea.md",
+    });
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it("says a duplicate path was already pushed and keeps going", async () => {
+    const { createRecord, runPushCommand } = await arrange(
+      { filePath: "idea.md" },
+      ["idea.md", "other.md"],
+    );
+    vi.mocked(createRecord).mockRejectedValueOnce(await conflict());
+
+    await runPushCommand(["idea.md", "other.md"]);
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'Already pushed "idea.md": a record already uses the vault path "idea.md"',
+      ),
+    );
+    expect(createRecord).toHaveBeenCalledTimes(2);
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("reports a 409 for a note sent without a path as an ordinary failure", async () => {
+    const { createRecord, runPushCommand } = await arrange(null);
+    vi.mocked(createRecord).mockRejectedValue(await conflict());
+
+    await runPushCommand(["idea.md"]);
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to push "idea.md"'),
+    );
+  });
+
+  it("warns when the path cannot be stored", async () => {
+    const { runPushCommand } = await arrange({
+      filePath: null,
+      violation: "missing-extension",
+    });
+
+    await runPushCommand(["idea.markdown"]);
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("cannot store the path"),
+    );
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("never looks up a placement for stdin", async () => {
+    const { runPushCommand } = await arrange({ filePath: "idea.md" });
+    const { findVaultPlacement } = await import("#src/libs/vault-placement.js");
+
+    await runPushCommand(["-"], async () => "just text");
+
+    expect(findVaultPlacement).not.toHaveBeenCalled();
   });
 });
