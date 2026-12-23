@@ -150,7 +150,12 @@ const releaseFromLedger = (placement: VaultPlacement | null): void => {
   }
 };
 
-const isAlreadyPushed = (
+// A timeout, a 5xx or a lost response can follow a create the server saved; only
+// a 4xx proves there is no new record.
+const mayHaveCreatedRecord = (error: unknown): boolean =>
+  !(error instanceof ApiRequestError) || error.isServerError;
+
+const isPathConflict = (
   error: unknown,
   placement: VaultPlacement | null,
 ): boolean =>
@@ -163,8 +168,8 @@ const describePushFailure = (
   error: unknown,
   placement: VaultPlacement | null,
 ): string => {
-  if (isAlreadyPushed(error, placement)) {
-    return `Not pushed "${filePath}": it was already pushed or synced, so a record uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated.`;
+  if (isPathConflict(error, placement)) {
+    return `Not pushed "${filePath}": already pushed or synced, since a record uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated. If this note was never pushed or synced, another record holds that path: rename the file and push again.`;
   }
 
   return `Failed to push "${filePath}": ${describeRequestRejection(error)}`;
@@ -201,6 +206,7 @@ const pushFile = async ({
     const record = await createRecord(title, content, tags, placement);
 
     if (!record) {
+      releaseFromLedger(placement);
       console.error(
         chalk.redBright(sanitizeForTerminal(`Failed to push "${filePath}".`)),
       );
@@ -220,6 +226,10 @@ const pushFile = async ({
     warnIfPathUnstorable(filePath, placement);
     return { filePath, pushed: true };
   } catch (error) {
+    if (mayHaveCreatedRecord(error)) {
+      releaseFromLedger(placement);
+    }
+
     // A timeout must abort the whole batch, not be logged per-file and
     // retried on the next one: 50 stalled files would otherwise burn
     // 50 × the timeout before reporting. `runPushCommand`'s catch reports it

@@ -1276,8 +1276,10 @@ describe("runPushCommand with notes inside the output directory", () => {
     return { createRecord, runPushCommand };
   };
 
+  const apiModule = () => import("#src/libs/api.js");
+
   const conflict = async () => {
-    const { ApiRequestError } = await import("#src/libs/api.js");
+    const { ApiRequestError } = await apiModule();
 
     return new ApiRequestError("Conflict: path in use", 409);
   };
@@ -1306,7 +1308,7 @@ describe("runPushCommand with notes inside the output directory", () => {
 
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining(
-        'Not pushed "idea.md": it was already pushed or synced',
+        'Not pushed "idea.md": already pushed or synced',
       ),
     );
     expect(createRecord).toHaveBeenCalledTimes(2);
@@ -1345,6 +1347,38 @@ describe("runPushCommand with notes inside the output directory", () => {
     await runPushCommand(["idea.md"]);
 
     expect(forgetLedgerEntriesAtPath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a timeout", async () => new (await apiModule()).ApiTimeoutError("url")],
+    [
+      "a 5xx",
+      async () => new (await apiModule()).ApiRequestError("Boom", 500),
+    ],
+  ])("releases the path after %s", async (_outcome, buildError) => {
+    const { createRecord, runPushCommand } = await arrange({
+      filePath: "idea.md",
+    });
+    const { forgetLedgerEntriesAtPath } =
+      await import("#src/libs/vault-ledger.js");
+    vi.mocked(createRecord).mockRejectedValue(await buildError());
+
+    await runPushCommand(["idea.md"]);
+
+    expect(forgetLedgerEntriesAtPath).toHaveBeenCalledWith("idea.md");
+  });
+
+  it("releases the path when the response carries no record", async () => {
+    const { createRecord, runPushCommand } = await arrange({
+      filePath: "idea.md",
+    });
+    const { forgetLedgerEntriesAtPath } =
+      await import("#src/libs/vault-ledger.js");
+    vi.mocked(createRecord).mockResolvedValue(null);
+
+    await runPushCommand(["idea.md"]);
+
+    expect(forgetLedgerEntriesAtPath).toHaveBeenCalledWith("idea.md");
   });
 
   it("still reports the push when the ledger cannot be written", async () => {
