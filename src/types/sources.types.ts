@@ -205,6 +205,8 @@ export type SourceTestResult = {
   payload: Record<string, unknown>;
   signatureCheck: SourceTestSignatureCheck;
   fieldMapping: SourceTestFieldMapping;
+  // Set when the source is paused: real deliveries to it are rejected.
+  warning?: string | null;
 };
 
 // The test endpoint returns its own resource type (`sourceTestEvents`), not a

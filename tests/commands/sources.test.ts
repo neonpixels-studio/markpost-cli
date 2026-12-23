@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import chalk from "chalk";
 
 import {
   CreatedSource,
@@ -36,6 +37,7 @@ vi.mock("chalk", () => ({
     redBright: vi.fn((value: unknown) => value),
     greenBright: vi.fn((value: unknown) => value),
     yellowBright: vi.fn((value: unknown) => value),
+    yellow: vi.fn((value: unknown) => value),
     bold: vi.fn((value: unknown) => value),
   },
 }));
@@ -2887,6 +2889,75 @@ describe("runSourcesCommand", () => {
       expect(loggedText()).toContain("Signature check");
       expect(loggedText()).toContain("verified");
       expect(loggedText()).toContain("99-incoming/test-event.md");
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    const pausedWarning =
+      "This source is paused. Real deliveries are rejected with 423.";
+
+    it("prints the warning for a paused source without changing the exit code", async () => {
+      const { testSource } = await import("#src/libs/sources.js");
+      vi.mocked(testSource).mockResolvedValue({
+        ...testResult,
+        warning: pausedWarning,
+      });
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["test", "abc-123"]);
+
+      expect(console.error).toHaveBeenCalledExactlyOnceWith(
+        `Warning: ${pausedWarning}`,
+      );
+      expect(chalk.yellow).toHaveBeenCalledWith(`Warning: ${pausedWarning}`);
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it.each([
+      ["omits the warning", {}],
+      ["sends a null warning", { warning: null }],
+    ])(
+      "prints nothing extra for an active source when the server %s",
+      async (_label, attributes) => {
+        const { testSource } = await import("#src/libs/sources.js");
+        vi.mocked(testSource).mockResolvedValue({
+          ...testResult,
+          ...attributes,
+        });
+        const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+        await runSourcesCommand(["test", "abc-123"]);
+
+        expect(console.error).not.toHaveBeenCalled();
+        expect(loggedText()).not.toContain("Warning");
+      },
+    );
+
+    it("strips control characters from the warning before printing", async () => {
+      const control = String.fromCharCode(0x1b);
+      const { testSource } = await import("#src/libs/sources.js");
+      vi.mocked(testSource).mockResolvedValue({
+        ...testResult,
+        warning: `paused${control}[2J`,
+      });
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["test", "abc-123"]);
+
+      expect(loggedText()).toContain("Warning: paused");
+      expect(loggedText()).not.toContain(`${control}[2J`);
+    });
+
+    it("keeps the warning in --json output and prints no separate notice", async () => {
+      const { testSource } = await import("#src/libs/sources.js");
+      const pausedResult = { ...testResult, warning: pausedWarning };
+      vi.mocked(testSource).mockResolvedValue(pausedResult);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["test", "abc-123", "--json"]);
+
+      const output = vi.mocked(console.log).mock.calls.at(-1)?.[0] as string;
+      expect(JSON.parse(output)).toEqual(pausedResult);
+      expect(console.error).not.toHaveBeenCalled();
       expect(process.exitCode).toBeUndefined();
     });
 

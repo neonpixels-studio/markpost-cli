@@ -11,7 +11,11 @@ import {
   updateSource,
 } from "#src/libs/sources.js";
 import { checkConfig } from "#src/libs/config.js";
-import { failWithMessage, messageFromError } from "#src/libs/errors.js";
+import {
+  failWithMessage,
+  messageFromError,
+  warnMessage,
+} from "#src/libs/errors.js";
 import {
   confirmRefusal,
   isInteractiveTerminal,
@@ -1299,6 +1303,16 @@ const colorizeSignatureStatus = (
 // `not_verifiable` result is a legitimate, successfully-reported outcome; the
 // caller distinguishes them by reading the colored/JSON status, not the exit
 // code.
+// Printed after the preview so a passing test on a paused source doesn't end
+// looking healthy.
+const printTestWarning = (warning: SourceTestResult["warning"]): void => {
+  if (!warning) {
+    return;
+  }
+
+  warnMessage(sanitizeForTerminal(warning));
+};
+
 const printTestResult = (result: SourceTestResult): void => {
   const { signatureCheck, fieldMapping } = result;
   const tags = Array.isArray(fieldMapping.tags) ? fieldMapping.tags : [];
@@ -1327,6 +1341,7 @@ const printTestResult = (result: SourceTestResult): void => {
   console.log(
     `  frontmatter: ${sanitizeForTerminal(JSON.stringify(fieldMapping.frontmatter))}`,
   );
+  printTestWarning(result.warning);
 };
 
 const testSourceCommand = async (
