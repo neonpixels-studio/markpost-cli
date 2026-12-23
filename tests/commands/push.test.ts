@@ -9,6 +9,9 @@ vi.mock("#src/libs/config.js", () => ({
 vi.mock("#src/libs/records.js", () => ({ createRecord: vi.fn() }));
 vi.mock("#src/libs/markdown.js", () => ({ readMarkdown: vi.fn() }));
 vi.mock("#src/libs/files.js", () => ({ resolveMarkdownInputs: vi.fn() }));
+vi.mock("#src/libs/vault-ledger.js", () => ({
+  forgetLedgerEntriesAtPath: vi.fn(),
+}));
 vi.mock("#src/libs/vault-placement.js", () => ({
   findVaultPlacement: vi.fn(() => null),
 }));
@@ -1303,7 +1306,7 @@ describe("runPushCommand with notes inside the output directory", () => {
 
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining(
-        'Already pushed "idea.md": a record already uses the vault path "idea.md"',
+        'Not pushed "idea.md": it was already pushed or synced',
       ),
     );
     expect(createRecord).toHaveBeenCalledTimes(2);
@@ -1318,6 +1321,62 @@ describe("runPushCommand with notes inside the output directory", () => {
 
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining('Failed to push "idea.md"'),
+    );
+  });
+
+  it("releases the pushed path from the written-files ledger", async () => {
+    const { runPushCommand } = await arrange({ filePath: "idea.md" });
+    const { forgetLedgerEntriesAtPath } =
+      await import("#src/libs/vault-ledger.js");
+
+    await runPushCommand(["idea.md"]);
+
+    expect(forgetLedgerEntriesAtPath).toHaveBeenCalledWith("idea.md");
+  });
+
+  it("leaves the ledger alone when no record was created", async () => {
+    const { createRecord, runPushCommand } = await arrange({
+      filePath: "idea.md",
+    });
+    const { forgetLedgerEntriesAtPath } =
+      await import("#src/libs/vault-ledger.js");
+    vi.mocked(createRecord).mockRejectedValue(await conflict());
+
+    await runPushCommand(["idea.md"]);
+
+    expect(forgetLedgerEntriesAtPath).not.toHaveBeenCalled();
+  });
+
+  it("still reports the push when the ledger cannot be written", async () => {
+    const { runPushCommand } = await arrange({ filePath: "idea.md" });
+    const { forgetLedgerEntriesAtPath } =
+      await import("#src/libs/vault-ledger.js");
+    vi.mocked(forgetLedgerEntriesAtPath).mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+
+    await runPushCommand(["idea.md"]);
+
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining("could not update the written-files ledger"),
+    );
+    expect(console.log).toHaveBeenCalledWith(
+      "Pushed 1/1 file(s) successfully.",
+    );
+  });
+
+  it("treats a 409 for an unstorable path as an ordinary failure", async () => {
+    const { createRecord, runPushCommand } = await arrange(
+      { filePath: null, violation: "missing-extension" },
+      ["idea.markdown"],
+    );
+    vi.mocked(createRecord).mockRejectedValue(await conflict());
+
+    await runPushCommand(["idea.markdown"]);
+
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(
+      expect.stringContaining('Failed to push "idea.markdown"'),
     );
   });
 

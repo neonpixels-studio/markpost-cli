@@ -19,6 +19,7 @@ import {
   STDIN_LABEL,
 } from "#src/libs/stdin.js";
 import { findVaultPlacement } from "#src/libs/vault-placement.js";
+import { forgetLedgerEntriesAtPath } from "#src/libs/vault-ledger.js";
 import type { VaultPlacement } from "#src/libs/vault-placement.js";
 import type { ReadInput, ParsedNote } from "#src/libs/stdin.js";
 
@@ -26,13 +27,13 @@ export const USAGE = `Usage: markpost push [--dry-run] <path...>
        markpost push [--dry-run] -
 
   path       One or more markdown files, directories (recursed for .md files),
-             or glob patterns to create records from
+             or glob patterns to create records from. A file inside the
+             output directory is saved as already synced; other files and stdin
+             stay pending for the next sync
   -          Read a single note from stdin (e.g. \`pbpaste | markpost push -\`).
              The title is the note's first "# " heading, else "Note <timestamp>".
              Frontmatter and tags are handled as for a file. Use it at most once
              and not alongside other paths (\`--\` makes a literal "-" file)
-             A file inside the output directory is saved as already synced
-             (stdin and other files stay pending for the next sync)
   --dry-run  Preview the resolved files (and any missing/unreadable inputs)
              without creating any records`;
 
@@ -129,6 +130,26 @@ const warnIfPathUnstorable = (
   );
 };
 
+// `sync` may have tracked this file for a record since deleted on the server;
+// `records deletions` must not prune it now that a new record owns it.
+const releaseFromLedger = (placement: VaultPlacement | null): void => {
+  if (!placement?.filePath) {
+    return;
+  }
+
+  try {
+    forgetLedgerEntriesAtPath(placement.filePath);
+  } catch (error) {
+    console.error(
+      chalk.yellow(
+        sanitizeForTerminal(
+          `Warning: could not update the written-files ledger for "${placement.filePath}"; \`records deletions --apply\` may still remove it: ${toMessage(error)}`,
+        ),
+      ),
+    );
+  }
+};
+
 const isAlreadyPushed = (
   error: unknown,
   placement: VaultPlacement | null,
@@ -143,7 +164,7 @@ const describePushFailure = (
   placement: VaultPlacement | null,
 ): string => {
   if (isAlreadyPushed(error, placement)) {
-    return `Already pushed "${filePath}": a record already uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated.`;
+    return `Not pushed "${filePath}": it was already pushed or synced, so a record uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated.`;
   }
 
   return `Failed to push "${filePath}": ${describeRequestRejection(error)}`;
@@ -195,6 +216,7 @@ const pushFile = async ({
         sanitizeForTerminal(`Pushed "${record.title}" (${record.uuid})`),
       ),
     );
+    releaseFromLedger(placement);
     warnIfPathUnstorable(filePath, placement);
     return { filePath, pushed: true };
   } catch (error) {

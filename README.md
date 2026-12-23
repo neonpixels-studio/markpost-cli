@@ -95,8 +95,9 @@ before the comparison with the output directory.
 - **Inside the output directory.** The note is already in your vault, so the
   record is created as `synced`, with its path relative to the output directory
   (forward slashes on every platform). The next `sync` neither writes it again
-  nor deletes it from the server. Pushing the same path again creates nothing:
-  markpost answers `409 Conflict`, `push` reports the note as already pushed and
+  nor deletes it from the server. Pushing the same path again (or a file that
+  `sync` wrote and whose record is still on the server) creates nothing: markpost
+  answers `409 Conflict`, `push` reports the note as already pushed or synced and
   exits non-zero, and edits to the file are not uploaded. Paths are compared
   ignoring case. Editing the record on the server (the web app or
   `markpost records update`) queues it as `pending` again, and the next `sync`
