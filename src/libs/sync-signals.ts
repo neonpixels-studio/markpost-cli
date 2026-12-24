@@ -5,7 +5,7 @@
 // nothing to settle and the process leaves at once.
 
 // Conventional shell exit codes for death by signal (128 + signal number).
-const SIGNAL_EXIT_CODES: Record<string, number> = {
+export const SIGNAL_EXIT_CODES: Record<string, number> = {
   SIGHUP: 129,
   SIGINT: 130,
   SIGTERM: 143,
@@ -20,7 +20,7 @@ const SIGNAL_EXIT_CODES: Record<string, number> = {
 // process killed any other way gets no handler at all; the lock's
 // stale-takeover covers that case.
 const COMMON_SIGNALS: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
-const HANDLED_SIGNALS: NodeJS.Signals[] =
+export const HANDLED_SIGNALS: NodeJS.Signals[] =
   process.platform === "win32"
     ? [...COMMON_SIGNALS, "SIGBREAK"]
     : COMMON_SIGNALS;

@@ -601,38 +601,6 @@ describe("runPushCommand", () => {
     expect(process.exitCode).toBe(1);
   });
 
-  // A rate-limit (429) is systemic too: keep firing and it only gets worse.
-  it("aborts the batch on a 429 rate-limit response", async () => {
-    const { createRecord } = await import("#src/libs/records.js");
-    const { readMarkdown } = await import("#src/libs/markdown.js");
-    const { resolveMarkdownInputs } = await import("#src/libs/files.js");
-    const { ApiRequestError } = await import("#src/libs/api.js");
-    vi.mocked(resolveMarkdownInputs).mockReturnValue({
-      files: ["a.md", "b.md"],
-      missing: [],
-      skipped: [],
-    });
-    vi.mocked(readMarkdown).mockReturnValue({
-      title: "A",
-      content: "Content",
-      tags: [],
-    });
-    vi.mocked(createRecord).mockRejectedValue(
-      new ApiRequestError("Too many requests", 429),
-    );
-    const { runPushCommand } = await import("#src/commands/push.js");
-
-    await runPushCommand(["a.md", "b.md"]);
-
-    expect(createRecord).toHaveBeenCalledTimes(1);
-    expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Aborted on "a.md": Rate limited (HTTP 429): Too many requests. 1 file(s) not attempted.',
-      ),
-    );
-    expect(process.exitCode).toBe(1);
-  });
-
   it("aborts the batch on a systemic 5xx server failure", async () => {
     const { createRecord } = await import("#src/libs/records.js");
     const { readMarkdown } = await import("#src/libs/markdown.js");

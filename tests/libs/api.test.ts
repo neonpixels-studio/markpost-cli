@@ -20,6 +20,9 @@ import {
   isSystemicApiFailure,
   logApiFailure,
   parseRetryAfterMs,
+  MIN_RATE_LIMIT_WAIT_MS,
+  RATE_LIMIT_WINDOW_MS,
+  rateLimitWaitMs,
   MAX_GET_ATTEMPTS,
   MAX_RETRY_WAIT_MS,
   BASE_RETRY_BACKOFF_MS,
@@ -1298,4 +1301,34 @@ describe("parseRetryAfterMs", () => {
       expect(parseRetryAfterMs(value, now)).toBeNull();
     },
   );
+});
+
+describe("rate limit waits for a bulk write", () => {
+  const limited = (headers: Record<string, string>) =>
+    new Response(null, { status: 429, headers });
+
+  const errorFor = (response: Response): ApiRequestError => {
+    try {
+      assertApiSuccess(response, undefined);
+    } catch (error) {
+      return error as ApiRequestError;
+    }
+
+    throw new Error("expected a rejection");
+  };
+
+  it.each([
+    ["42", 42_000],
+    ["3600", RATE_LIMIT_WINDOW_MS],
+    ["0", MIN_RATE_LIMIT_WAIT_MS],
+    ["soon", RATE_LIMIT_WINDOW_MS],
+  ])("waits for Retry-After %s", (retryAfter, waitMs) => {
+    const error = errorFor(limited({ "Retry-After": retryAfter }));
+
+    expect(rateLimitWaitMs(error)).toBe(waitMs);
+  });
+
+  it("waits the whole window without a Retry-After", () => {
+    expect(rateLimitWaitMs(errorFor(limited({})))).toBe(RATE_LIMIT_WINDOW_MS);
+  });
 });

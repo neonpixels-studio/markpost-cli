@@ -42,6 +42,15 @@ server-side records.
 The destructive fetch/write/delete sync runs only under the explicit
 `markpost sync` command.
 
+### Rate limits during `push`
+
+markpost limits how many requests an account can make per minute. When a `push`
+is refused with `429`, it says on stderr how long it will wait (the server's
+`Retry-After`, at most 60 seconds, and 60 when the header is missing), then sends
+the same file again, up to 3 times. Press Ctrl-C during a wait to stop at once.
+If the retries run out, or you stop it, `push` lists the files that were not
+pushed and exits non-zero.
+
 ### JSON failure contract
 
 Commands that accept `--json` (`get`, `config get`, `settings get`, `sources list`, `sources test`, `tokens list`, `records list`, `records update`, `records delete`, `records deletions`, `events list`, `events export`, `export`) emit a
