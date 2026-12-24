@@ -200,11 +200,23 @@ const announceRateLimitWait = (
   );
 };
 
-// A retry reads the file again, and its tags warning is already on screen.
-const withoutTagsWarning = (target: PushTarget): PushTarget => ({
-  ...target,
-  load: () => ({ ...target.load(), tagsLineUnparseable: false }),
-});
+// Retries send the note as it was first read, whatever happens to the file
+// during a wait, and do not repeat the warning about its tags.
+const readingOnce = (target: PushTarget): PushTarget => {
+  let firstRead: ParsedNote | undefined;
+
+  return {
+    ...target,
+    load: () => {
+      if (firstRead) {
+        return { ...firstRead, tagsLineUnparseable: false };
+      }
+
+      firstRead = target.load();
+      return firstRead;
+    },
+  };
+};
 
 // A 429 is refused before markpost creates anything, so sending the same file
 // again cannot duplicate it. Every other outcome is returned as it is.
@@ -230,7 +242,7 @@ const pushWithRateLimitRetry = async (
     return { ...result, interruptedBy };
   }
 
-  return pushWithRateLimitRetry(withoutTagsWarning(target), retry + 1);
+  return pushWithRateLimitRetry(target, retry + 1);
 };
 
 const buildAbort = (
@@ -275,7 +287,7 @@ const pushFiles = async (targets: PushTarget[]): Promise<PushRun> => {
   const total = targets.length;
 
   for (const [index, target] of targets.entries()) {
-    const result = await pushWithRateLimitRetry(target);
+    const result = await pushWithRateLimitRetry(readingOnce(target));
     results.push(result);
 
     if (result.systemicError) {

@@ -6,7 +6,10 @@ vi.mock("#src/libs/config.js", () => ({
   checkConfig: vi.fn().mockResolvedValue(true),
 }));
 vi.mock("#src/libs/records.js", () => ({ createRecord: vi.fn() }));
-vi.mock("#src/libs/markdown.js", () => ({ readMarkdown: vi.fn() }));
+vi.mock("#src/libs/markdown.js", () => ({
+  readMarkdown: vi.fn(),
+  getOutputDirectory: vi.fn(),
+}));
 vi.mock("#src/libs/files.js", () => ({ resolveMarkdownInputs: vi.fn() }));
 vi.mock("chalk", () => ({
   default: {
@@ -217,6 +220,28 @@ describe("runPushCommand when the API rate limits it", () => {
     ).toHaveLength(1);
   });
 
+  it("retries with the note as first read", async () => {
+    const { createRecord, readMarkdown, runPushCommand, rateLimit } =
+      await load();
+    readMarkdown
+      .mockReturnValueOnce({ title: "A", content: "First", tags: ["kept"] })
+      .mockReturnValue({ title: "A", content: "Edited", tags: [] });
+    createRecord
+      .mockRejectedValueOnce(rateLimit())
+      .mockResolvedValueOnce(mockRecord);
+
+    const run = runPushCommand(["a.md"]);
+    await vi.advanceTimersByTimeAsync(RETRY_AFTER_MS);
+    await run;
+
+    expect(readMarkdown).toHaveBeenCalledTimes(1);
+    expect(createRecord.mock.calls[1]?.slice(0, 3)).toEqual([
+      "A",
+      "First",
+      ["kept"],
+    ]);
+  });
+
   it.each([
     ["SIGINT", 130],
     ["SIGTERM", 143],
@@ -231,6 +256,8 @@ describe("runPushCommand when the API rate limits it", () => {
 
       const run = runPushCommand(["a.md", "b.md", "c.md"]);
       await vi.advanceTimersByTimeAsync(1);
+      // Signalling before the wait has started would kill the test worker.
+      expect(vi.getTimerCount()).toBe(1);
       process.emit(signal, signal);
       await run;
 
