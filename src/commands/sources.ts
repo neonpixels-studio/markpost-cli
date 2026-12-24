@@ -529,12 +529,14 @@ const printFieldMapping = (
 // counts as active in both the human and JSON views.
 const isPaused = (source: Source): boolean => source.paused === true;
 
+const PAUSED_STATE_LABEL = "paused (not ingesting)";
+
 const printPausedNotice = (source: Source): void => {
   if (!isPaused(source)) {
     return;
   }
 
-  console.log(chalk.yellowBright("  status:    paused (not ingesting)"));
+  console.log(chalk.yellowBright(`  status:    ${PAUSED_STATE_LABEL}`));
 };
 
 // Every field here comes from the untrusted API response, so each is stripped
@@ -1406,7 +1408,7 @@ const testSourceCommand = async (
 };
 
 const pausedStateLabel = (paused: boolean): string =>
-  paused ? "paused (not ingesting)" : "active";
+  paused ? PAUSED_STATE_LABEL : "active";
 
 const pausedResultMessage = (
   source: Source,

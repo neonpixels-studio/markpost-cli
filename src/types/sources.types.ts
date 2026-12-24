@@ -123,8 +123,8 @@ export type CreateSourceInput = {
   fieldMapping?: FieldMappingConfig;
 };
 
-// Mirrors markpost's PATCH /api/sources/[uuid] payload, which only accepts
-// routeFolder and fieldMapping updates. Per server/api/sources/[uuid].patch.ts,
+// Mirrors the field-editing half of markpost's PATCH /api/sources/[uuid] payload:
+// routeFolder and fieldMapping (`paused` is below). Per server/api/sources/[uuid].patch.ts,
 // omitting the key entirely leaves whatever is stored untouched; `null`
 // explicitly clears a stored mapping. The CLI's `sources update` prompt sends
 // `null` when the user removes every stored key with its `-` sentinel and the stored

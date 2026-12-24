@@ -1,7 +1,6 @@
 import {
   authedRequest,
   logApiFailure,
-  rethrowIfTimeout,
   unwrapResourceAttributes,
   unwrapResourceCollection,
 } from "#src/libs/api.js";
@@ -125,13 +124,17 @@ export const setSourcePaused = async (
   );
 
 // Best-effort and silent: it only words the `pause`/`resume` result, so a token
-// without `sources:read` must still be able to make the change. Null means
-// unknown. A timeout or unsafe BASE_URL still throws.
+// without `sources:read` must still be able to make the change. Every failure,
+// a timeout included, is null (unknown) so it can never block the write.
 export const fetchSourcePaused = async (
   uuid: string,
 ): Promise<boolean | null> => {
   try {
-    const body = (await authedRequest("/api/sources")) as SourceListApiResponse;
+    const body = (await authedRequest(
+      "/api/sources",
+      {},
+      { recordAuthFailures: false },
+    )) as SourceListApiResponse;
     const source = unwrapResourceCollection(
       "fetchSourcePaused",
       body,
@@ -139,9 +142,7 @@ export const fetchSourcePaused = async (
     ).find((candidate) => candidate.uuid === uuid.toLowerCase());
 
     return source ? source.paused === true : null;
-  } catch (error) {
-    rethrowIfTimeout(error);
-
+  } catch {
     return null;
   }
 };

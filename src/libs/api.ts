@@ -417,7 +417,11 @@ const toErrorArray = (value: unknown): ApiError[] =>
 // `errors` field as an alternative shape (see `ApiErrorEnvelope`). Accept
 // `unknown` so this works for both response shapes without callers needing
 // to reshape their body first.
-export const assertApiSuccess = (response: Response, body: unknown): void => {
+export const assertApiSuccess = (
+  response: Response,
+  body: unknown,
+  { recordAuthFailures = true }: { recordAuthFailures?: boolean } = {},
+): void => {
   const envelope = body as ApiErrorEnvelope | undefined;
   // Combine both shapes rather than falling back from one to the other:
   // `??` would let a present-but-empty `data.errors: []` mask a populated
@@ -432,7 +436,7 @@ export const assertApiSuccess = (response: Response, body: unknown): void => {
     return;
   }
 
-  if (AUTH_STATUS_CODES.includes(response.status)) {
+  if (recordAuthFailures && AUTH_STATUS_CODES.includes(response.status)) {
     recordAuthFailure();
   }
 
@@ -467,6 +471,9 @@ const RETRY_AFTER_STATUS_CODES = [
 export type AuthedRequestOptions = {
   // Injectable so tests retry without real delays.
   sleep?: (milliseconds: number) => Promise<void>;
+  // False for an optional read, so its 401/403 doesn't add the
+  // "Authentication failed" notice to a command that otherwise succeeded.
+  recordAuthFailures?: boolean;
 };
 
 const defaultSleep = (milliseconds: number): Promise<void> =>
@@ -567,7 +574,7 @@ export const authedRequestWithHeaders = async (
     result = await sendAuthedRequest(path, init);
   }
 
-  assertApiSuccess(result.response, result.body);
+  assertApiSuccess(result.response, result.body, options);
 
   return { body: result.body, headers: result.response.headers };
 };

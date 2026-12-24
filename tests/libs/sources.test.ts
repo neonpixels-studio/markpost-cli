@@ -11,6 +11,7 @@ import {
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
+import { hasSeenAuthFailure } from "#src/libs/alpha.js";
 import { ApiTimeoutError } from "#src/libs/api.js";
 import { logErrorMessage } from "#src/libs/errors.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
@@ -509,12 +510,24 @@ describe("fetchSourcePaused", () => {
     expect(logErrorMessage).not.toHaveBeenCalled();
   });
 
-  it("rejects on a timeout", async () => {
+  it.each([401, 403])(
+    "does not record a %i as an auth failure",
+    async (status) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        json: () => Promise.resolve({}),
+      });
+
+      expect(await fetchSourcePaused("abc-123")).toBeNull();
+      expect(hasSeenAuthFailure()).toBe(false);
+    },
+  );
+
+  it("returns null on a timeout so the write is still sent", async () => {
     mockFetchTimeout();
 
-    await expect(fetchSourcePaused("abc-123")).rejects.toBeInstanceOf(
-      ApiTimeoutError,
-    );
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
   });
 });
 
