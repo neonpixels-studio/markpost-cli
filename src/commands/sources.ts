@@ -11,7 +11,11 @@ import {
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
-import { ApiRequestError, describeRequestRejection } from "#src/libs/api.js";
+import {
+  ApiRequestError,
+  describeRequestRejection,
+  InvalidBaseUrlError,
+} from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import {
@@ -292,7 +296,7 @@ const sendersUsageErrorFor = (
     return `\`sources ${subcommand}\` requires a uuid and at least one sender: \`markpost sources ${subcommand} <uuid> <sender...>\`. To empty the list, use \`sources ${CLEAR_SENDERS_SUBCOMMAND} <uuid>\`.`;
   }
 
-  if (!uuid) {
+  if (!uuid?.trim()) {
     return `\`sources ${subcommand}\` requires a uuid: \`markpost sources ${subcommand} <uuid>\`.`;
   }
 
@@ -1114,12 +1118,17 @@ const applyAllowedSenders = async (
 const UNCONFIRMED_WRITE_HINT =
   "The change may still have been applied; run `markpost sources list` to check.";
 
-// A 4xx means the server refused the write. Anything else (a timeout, a 5xx, an
-// unexpected body) leaves it unknown whether the list was replaced.
+// A 4xx means the server refused the write, and a refused BASE_URL means nothing
+// was sent. Anything else (a timeout, a 5xx, an unexpected body) leaves it
+// unknown whether the list was replaced.
+const isKnownNotApplied = (error: unknown): boolean =>
+  error instanceof InvalidBaseUrlError ||
+  (error instanceof ApiRequestError && !error.isServerError);
+
 const describeSendersFailure = (error: unknown): string => {
   const reason = describeRequestRejection(error);
 
-  if (error instanceof ApiRequestError && !error.isServerError) {
+  if (isKnownNotApplied(error)) {
     return reason;
   }
 

@@ -797,6 +797,20 @@ describe("runSourcesCommand", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("does not suggest a change applied when BASE_URL is refused", async () => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      const { InvalidBaseUrlError } = await import("#src/libs/api.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(
+        new InvalidBaseUrlError("http://example.com"),
+      );
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["clear-allowed-senders", "def-456"]);
+
+      expect(loggedText()).not.toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
     it("fails when a clear leaves senders behind", async () => {
       await runSenders(["clear-allowed-senders", "def-456"], filteredSource);
 
@@ -853,6 +867,8 @@ describe("runSourcesCommand", () => {
       [["set-allowed-senders", "def-456", ""], "a blank sender"],
       [["set-allowed-senders", "def-456", "@a.com", "  "], "a blank sender"],
       [["clear-allowed-senders"], "requires a uuid"],
+      [["clear-allowed-senders", "  "], "requires a uuid"],
+      [["set-allowed-senders", "  ", "@example.org"], "requires a uuid"],
       [
         ["clear-allowed-senders", "def-456", "@example.org"],
         'Unexpected argument "@example.org".',
