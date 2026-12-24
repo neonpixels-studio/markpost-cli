@@ -77,6 +77,12 @@ export type Source = {
   // Paused sources stop ingesting; mirrors markpost's sourceSerializer
   // `paused` attribute (server/utils/response.ts).
   paused: boolean;
+  // Senders an email source accepts mail from: full addresses or `@domain`
+  // entries. Empty accepts every sender.
+  allowedSenders: string[];
+  // How many messages that list turned away, and when the last one was.
+  droppedCount: number;
+  lastDroppedAt: string | null;
 };
 
 // Only markpost's create response reveals the one-time generated signing
@@ -135,6 +141,13 @@ export type CreateSourceInput = {
 export type UpdateSourceInput = {
   routeFolder?: string;
   fieldMapping?: FieldMappingConfig | null;
+};
+
+// Mirrors the `allowedSenders` attribute of markpost's PATCH
+// /api/sources/[uuid], which replaces the whole list (email sources only; an
+// empty list clears it). The server validates and normalizes the entries.
+export type UpdateAllowedSendersInput = {
+  allowedSenders: string[];
 };
 
 // Mirrors markpost's POST /api/sources/[uuid]/rotate-secret payload. Only a

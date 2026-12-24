@@ -3,6 +3,7 @@ import chalk from "chalk";
 import { confirm, input, password, select } from "@inquirer/prompts";
 import {
   createSource,
+  updateAllowedSenders,
   deleteSource,
   fetchSources,
   rotateSourceEndpoint,
@@ -10,6 +11,7 @@ import {
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
+import { describeRequestRejection } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import {
@@ -58,11 +60,15 @@ const CLEAR_FIELD_MAPPING_KEY_SENTINEL = "-";
 // "clear the whole stored mapping" value, without opening any prompt.
 const CLEAR_FIELD_MAPPING_FLAG = "clear-field-mapping";
 
-export const USAGE = `Usage: markpost sources <list|create|update|delete|rotate-secret|rotate-endpoint|test> [uuid]
+export const USAGE = `Usage: markpost sources <list|create|update|delete|rotate-secret|rotate-endpoint|test|set-allowed-senders|clear-allowed-senders> [uuid]
 
-  list                    List all sources (pass --json for machine-readable output)
+  list                    List all sources, with an email source's allowed senders and dropped mail (pass --json for machine-readable output)
   create                  Create a new source (prompts for details)
   update [uuid]           Update a source's route folder and/or field mapping; prompts to pick one if uuid is omitted. Pass a uuid with --clear-field-mapping to remove the whole stored field mapping without prompting (for scripts)
+  set-allowed-senders <uuid> <sender...>
+                          Replace the senders an email source accepts mail from: full addresses (news@example.com) or whole domains ("@example.com"), without prompting (pass --json for machine-readable output)
+  clear-allowed-senders <uuid>
+                          Empty an email source's allowed-sender list, so it accepts every sender again, without prompting (pass --json for machine-readable output)
   delete [uuid]           Delete a source; prompts to pick one if uuid is omitted. Asks to confirm first; pass a uuid with --yes to skip the prompt (for scripts)
   rotate-secret [uuid]    Rotate a provider source's signing secret; prompts to pick one if uuid is omitted
   rotate-endpoint [uuid]  Replace a webhook source's ingest URL (the old URL stops working immediately; email sources can't be rotated); prompts to pick one if uuid is omitted. Asks to confirm first; pass a uuid with --yes to skip the prompt (for scripts)
@@ -101,11 +107,22 @@ const CONFIRMING_SUBCOMMANDS = new Set([
 // `test` is non-interactive (it takes a required uuid, never a picker) and, like
 // `list`, renders JSON — so it's the second subcommand `--json` applies to.
 const TEST_SUBCOMMAND = "test";
+const SET_SENDERS_SUBCOMMAND = "set-allowed-senders";
+const CLEAR_SENDERS_SUBCOMMAND = "clear-allowed-senders";
+const SENDERS_SUBCOMMANDS = new Set([
+  SET_SENDERS_SUBCOMMAND,
+  CLEAR_SENDERS_SUBCOMMAND,
+]);
 
-// The subcommands `--json` is meaningful for: `list` (renders a JSON array) and
-// `test` (renders a JSON diagnostic). Every other subcommand is interactive or
-// emits a one-off human result, so --json is rejected for them (see usageErrorFor).
-const JSON_SUBCOMMANDS = new Set([LIST_SUBCOMMAND, TEST_SUBCOMMAND]);
+// The subcommands `--json` is meaningful for: `list` (renders a JSON array),
+// `test` (renders a JSON diagnostic), and the allowed-sender writes (render the
+// source). Every other subcommand is interactive or emits a one-off human
+// result, so --json is rejected for them (see usageErrorFor).
+const JSON_SUBCOMMANDS = new Set([
+  LIST_SUBCOMMAND,
+  TEST_SUBCOMMAND,
+  ...SENDERS_SUBCOMMANDS,
+]);
 
 // `list` acts on every source and `create` always prompts for its own
 // details, so neither handler reads the `uuid` positional at all (see
@@ -121,6 +138,7 @@ const SOURCES_HANDLERS = new Map<
     skipConfirm: boolean,
     payload: Record<string, unknown> | undefined,
     clearFieldMapping: boolean,
+    senders: string[],
   ) => Promise<void>
 >([
   [LIST_SUBCOMMAND, (_uuid, json) => listSources(json)],
@@ -133,6 +151,15 @@ const SOURCES_HANDLERS = new Map<
   [
     DELETE_SUBCOMMAND,
     (uuid, _json, skipConfirm) => deleteSourceCommand(uuid, skipConfirm),
+  ],
+  [
+    SET_SENDERS_SUBCOMMAND,
+    (uuid, json, _skipConfirm, _payload, _clearFieldMapping, senders) =>
+      allowedSendersCommand(uuid, json, senders),
+  ],
+  [
+    CLEAR_SENDERS_SUBCOMMAND,
+    (uuid, json) => allowedSendersCommand(uuid, json, []),
   ],
   [ROTATE_SECRET_SUBCOMMAND, (uuid) => rotateSecretCommand(uuid)],
   [
@@ -249,6 +276,28 @@ const parsePayloadFlag = (
   }
 };
 
+// The allowed-sender writes never open a picker, so they need a uuid, and only
+// `set-allowed-senders` reads the arguments after it.
+const sendersUsageErrorFor = (
+  subcommand: string | undefined,
+  uuid: string | undefined,
+  senders: string[],
+): string | null => {
+  if (!SENDERS_SUBCOMMANDS.has(subcommand ?? "")) {
+    return null;
+  }
+
+  if (subcommand === SET_SENDERS_SUBCOMMAND && senders.length === 0) {
+    return `\`sources ${subcommand}\` requires a uuid and at least one sender: \`markpost sources ${subcommand} <uuid> <sender...>\`. To empty the list, use \`sources ${CLEAR_SENDERS_SUBCOMMAND} <uuid>\`.`;
+  }
+
+  if (!uuid) {
+    return `\`sources ${subcommand}\` requires a uuid: \`markpost sources ${subcommand} <uuid>\`.`;
+  }
+
+  return null;
+};
+
 // The invocation-level usage checks that all fail the same way (one usage
 // message, non-zero exit). Returns the message to show, or null when the
 // invocation is valid. Kept in one place so their ordering is a single unit
@@ -265,13 +314,14 @@ const usageErrorFor = (
   // validation.
   payloadInput: { flag: string | undefined; error: string | undefined },
   clearFieldMapping: boolean,
+  senders: string[],
 ): string | null => {
   const { flag: payloadFlag, error: payloadError } = payloadInput;
   // Reject --json where it does nothing rather than silently ignoring it:
   // `sources create --json | jq` would otherwise "succeed" with human text on
   // stdout, losing the one-time signing secret it was trying to capture.
   if (json && (subcommand === undefined || !JSON_SUBCOMMANDS.has(subcommand))) {
-    return `--json is only supported by \`sources ${LIST_SUBCOMMAND}\` and \`sources ${TEST_SUBCOMMAND}\`.`;
+    return `--json is only supported by \`sources ${LIST_SUBCOMMAND}\`, \`sources ${TEST_SUBCOMMAND}\`, \`sources ${SET_SENDERS_SUBCOMMAND}\`, and \`sources ${CLEAR_SENDERS_SUBCOMMAND}\`.`;
   }
 
   // A stray positional past the subcommand itself, mistaken for a uuid —
@@ -294,6 +344,12 @@ const usageErrorFor = (
   // interactivity guard since it holds whether or not the terminal is a TTY.
   if (subcommand === TEST_SUBCOMMAND && !uuid) {
     return `\`sources ${TEST_SUBCOMMAND}\` requires a uuid: \`markpost sources ${TEST_SUBCOMMAND} <uuid>\`.`;
+  }
+
+  const sendersError = sendersUsageErrorFor(subcommand, uuid, senders);
+
+  if (sendersError) {
+    return sendersError;
   }
 
   // --yes only skips the confirmation of the CONFIRMING_SUBCOMMANDS; reject it elsewhere so a
@@ -349,9 +405,10 @@ const usageErrorFor = (
 // still prompts rather than trying to delete a source named "--json") and
 // throws on an unknown/mistyped flag, which the caller's `parseOrFailWithUsage`
 // surfaces as a `usage` error, not `fetch_failed` (issue #218, mirroring
-// #208's fix to get.ts/export.ts/records.ts/events.ts). A third positional —
-// `uuid` is the only one any subcommand takes — is likewise a stray argument
-// and must fail loudly rather than being silently discarded.
+// #208's fix to get.ts/export.ts/records.ts/events.ts). Only
+// `set-allowed-senders` takes positionals past the uuid (its senders); for
+// every other subcommand a third one is a stray argument and must fail loudly
+// rather than being silently discarded.
 const parseSourcesArgs = (
   args: string[],
 ): {
@@ -360,6 +417,7 @@ const parseSourcesArgs = (
   skipConfirm: boolean;
   payloadFlag: string | undefined;
   clearFieldMapping: boolean;
+  senders: string[];
 } => {
   const { positionals, values } = parseArgs({
     args,
@@ -372,11 +430,11 @@ const parseSourcesArgs = (
     },
   });
 
-  if (positionals.length > 2) {
-    throw new Error(`Unexpected argument "${positionals[2]}".`);
-  }
+  const [subcommand, uuid, ...senders] = positionals;
 
-  const [subcommand, uuid] = positionals;
+  if (senders.length > 0 && subcommand !== SET_SENDERS_SUBCOMMAND) {
+    throw new Error(`Unexpected argument "${senders[0]}".`);
+  }
 
   return {
     subcommand,
@@ -384,6 +442,7 @@ const parseSourcesArgs = (
     skipConfirm: Boolean(values.yes),
     payloadFlag: values.payload,
     clearFieldMapping: Boolean(values[CLEAR_FIELD_MAPPING_FLAG]),
+    senders,
   };
 };
 
@@ -404,8 +463,14 @@ export const runSourcesCommand = async (args: string[]): Promise<void> => {
     return;
   }
 
-  const { subcommand, uuid, skipConfirm, payloadFlag, clearFieldMapping } =
-    parsed;
+  const {
+    subcommand,
+    uuid,
+    skipConfirm,
+    payloadFlag,
+    clearFieldMapping,
+    senders,
+  } = parsed;
   // Parsed exactly once, ahead of both the usage check and the handler call —
   // see `parsePayloadFlag`.
   const { payload, error: payloadError } = parsePayloadFlag(payloadFlag);
@@ -436,6 +501,7 @@ export const runSourcesCommand = async (args: string[]): Promise<void> => {
     isInteractive,
     { flag: payloadFlag, error: payloadError },
     clearFieldMapping,
+    senders,
   );
 
   if (usageError) {
@@ -448,7 +514,7 @@ export const runSourcesCommand = async (args: string[]): Promise<void> => {
       return;
     }
 
-    await handler(uuid, json, skipConfirm, payload, clearFieldMapping);
+    await handler(uuid, json, skipConfirm, payload, clearFieldMapping, senders);
   } catch (error) {
     if (isPromptAbort(error)) {
       return;
@@ -513,6 +579,43 @@ const printPausedNotice = (source: Source): void => {
   console.log(chalk.yellowBright("  status:    paused (not ingesting)"));
 };
 
+// The response is untrusted, so a missing or non-array list reads as empty.
+const allowedSendersOf = (source: Source): string[] =>
+  Array.isArray(source.allowedSenders) ? source.allowedSenders : [];
+
+const printAllowedSenders = (source: Source): void => {
+  const senders = allowedSendersOf(source);
+
+  if (senders.length === 0) {
+    return;
+  }
+
+  console.log(`  senders:   ${senders.map(sanitizeForTerminal).join(", ")}`);
+};
+
+const printDroppedMail = (source: Source): void => {
+  if (!source.droppedCount) {
+    return;
+  }
+
+  const lastDropped = source.lastDroppedAt
+    ? ` (last ${sanitizeForTerminal(source.lastDroppedAt)})`
+    : "";
+  console.log(
+    `  dropped:   ${sanitizeForTerminal(source.droppedCount)}${lastDropped}`,
+  );
+};
+
+// Only email sources have a sender list.
+const printSenderFiltering = (source: Source): void => {
+  if (source.type !== "email") {
+    return;
+  }
+
+  printAllowedSenders(source);
+  printDroppedMail(source);
+};
+
 // Every field here comes from the untrusted API response, so each is stripped
 // of control/ANSI escapes before printing (see terminal.ts): name, uuid, type,
 // endpoint (built from endpointSlug), routeFolder, recordCount, and lastHitAt.
@@ -536,6 +639,7 @@ const printSource = (source: Source): void => {
   console.log(
     `  last hit:  ${source.lastHitAt ? sanitizeForTerminal(source.lastHitAt) : "never hit"}`,
   );
+  printSenderFiltering(source);
   printPausedNotice(source);
 };
 
@@ -567,6 +671,9 @@ const serializeSourceForJson = (
   lastHitAt: source.lastHitAt,
   recordCount: source.recordCount,
   paused: isPaused(source),
+  allowedSenders: allowedSendersOf(source),
+  droppedCount: source.droppedCount ?? 0,
+  lastDroppedAt: source.lastDroppedAt ?? null,
 });
 
 const listSources = async (json: boolean): Promise<void> => {
@@ -961,6 +1068,66 @@ const updateSourceCommand = async (
   }
 
   await promptAndApplyUpdates(target);
+};
+
+const allowedSendersMessage = (source: Source): string => {
+  const name = sanitizeForTerminal(source.name);
+
+  if (allowedSendersOf(source).length === 0) {
+    return `Cleared allowed senders for source "${name}": it now accepts every sender.`;
+  }
+
+  return `Updated allowed senders for source "${name}".`;
+};
+
+// The server normalizes and de-duplicates entries, so only emptiness can be
+// compared against what was sent.
+const isExpectedSenderList = (source: Source, senders: string[]): boolean =>
+  Array.isArray(source.allowedSenders) &&
+  (source.allowedSenders.length === 0) === (senders.length === 0);
+
+const applyAllowedSenders = async (
+  uuid: string,
+  json: boolean,
+  senders: string[],
+): Promise<void> => {
+  const source = await updateAllowedSenders(uuid, { allowedSenders: senders });
+
+  if (!source || !isExpectedSenderList(source, senders)) {
+    throw new Error("The server did not return the updated sender list.");
+  }
+
+  if (json) {
+    printJson(serializeSourceForJson(source));
+    return;
+  }
+
+  console.log(chalk.greenBright(allowedSendersMessage(source)));
+  printSource(source);
+};
+
+// Shared by set-allowed-senders and clear-allowed-senders (an empty list).
+const allowedSendersCommand = async (
+  uuid: string | undefined,
+  json: boolean,
+  senders: string[],
+): Promise<void> => {
+  // usageErrorFor already rejects a missing uuid; this keeps the type honest.
+  if (!uuid) {
+    failWithMessage("A source uuid is required.", json);
+    return;
+  }
+
+  try {
+    await applyAllowedSenders(uuid, json, senders);
+  } catch (error) {
+    failWithMessage(
+      sanitizeForTerminal(
+        `Failed to update allowed senders for source "${uuid}": ${describeRequestRejection(error)}`,
+      ),
+      json,
+    );
+  }
 };
 
 // Deleting a source is irreversible: it drops the ingest config and the
