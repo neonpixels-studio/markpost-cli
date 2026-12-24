@@ -25,6 +25,7 @@ vi.mock("#src/libs/sources.js", () => ({
   rotateSourceSecret: vi.fn(),
   rotateSourceEndpoint: vi.fn(),
   testSource: vi.fn(),
+  updateAllowedSenders: vi.fn(),
 }));
 vi.mock("@inquirer/prompts", () => ({
   input: vi.fn(),
@@ -54,6 +55,9 @@ const webhookSource: Source = {
   lastHitAt: null,
   recordCount: 3,
   paused: false,
+  allowedSenders: [],
+  droppedCount: 0,
+  lastDroppedAt: null,
 };
 
 const emailSource: Source = {
@@ -68,6 +72,9 @@ const emailSource: Source = {
   lastHitAt: "2024-02-01T00:00:00Z",
   recordCount: 1,
   paused: false,
+  allowedSenders: [],
+  droppedCount: 0,
+  lastDroppedAt: null,
 };
 
 const mappedSource: Source = {
@@ -91,6 +98,9 @@ const githubSource: CreatedSource = {
   lastHitAt: null,
   recordCount: 0,
   paused: false,
+  allowedSenders: [],
+  droppedCount: 0,
+  lastDroppedAt: null,
 };
 
 // A manual-secret provider (stripe): markpost issues the secret, so rotation
@@ -107,6 +117,9 @@ const stripeSource: Source = {
   lastHitAt: null,
   recordCount: 0,
   paused: false,
+  allowedSenders: [],
+  droppedCount: 0,
+  lastDroppedAt: null,
 };
 
 // Collapses every argument of every console.log AND console.error call into
@@ -532,7 +545,7 @@ describe("runSourcesCommand", () => {
       expect(fetchSources).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining(
-          "--json is only supported by `sources list` and `sources test`.",
+          "--json is only supported by `sources list`, `sources test`, `sources set-allowed-senders`, and `sources clear-allowed-senders`.",
         ),
       );
       expect(process.exitCode).toBe(1);
@@ -612,6 +625,263 @@ describe("runSourcesCommand", () => {
 
       expect(fetchSources).toHaveBeenCalled();
       expect(process.exitCode).toBeUndefined();
+    });
+  });
+
+  describe("allowed senders and dropped mail", () => {
+    const filteredSource: Source = {
+      ...emailSource,
+      allowedSenders: ["news@example.com", "@example.org"],
+      droppedCount: 4,
+      lastDroppedAt: "2024-03-01T00:00:00Z",
+    };
+
+    const runList = async (sources: Source[], args: string[] = []) => {
+      const { fetchSources } = await import("#src/libs/sources.js");
+      vi.mocked(fetchSources).mockResolvedValue(sources);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["list", ...args]);
+    };
+
+    const runSenders = async (args: string[], returned: Source | null) => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      vi.mocked(updateAllowedSenders).mockResolvedValue(returned);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(args);
+
+      return updateAllowedSenders;
+    };
+
+    it("lists an email source's senders, dropped count and last drop", async () => {
+      await runList([filteredSource]);
+
+      expect(loggedText()).toContain(
+        "  senders:   news@example.com, @example.org",
+      );
+      expect(loggedText()).toContain(
+        "  dropped:   4 (last 2024-03-01T00:00:00Z)",
+      );
+    });
+
+    it("lists a dropped count that has no time, and strips escapes", async () => {
+      await runList([
+        {
+          ...emailSource,
+          allowedSenders: ["a\u001b[2J@example.com"],
+          droppedCount: 2,
+        },
+      ]);
+
+      expect(loggedText()).toContain("  senders:   a [2J@example.com");
+      expect(loggedText()).toMatch(/ {2}dropped: {3}2$/m);
+    });
+
+    it("prints neither line when there is nothing to show", async () => {
+      await runList([emailSource]);
+
+      expect(loggedText()).not.toContain("senders:");
+      expect(loggedText()).not.toContain("dropped:");
+    });
+
+    it("prints neither line for a source that is not an email source", async () => {
+      await runList([
+        { ...filteredSource, type: "webhook", endpointSlug: "wh_abc12345" },
+      ]);
+
+      expect(loggedText()).not.toContain("senders:");
+      expect(loggedText()).not.toContain("dropped:");
+    });
+
+    it("includes the three fields in --json output", async () => {
+      await runList([filteredSource], ["--json"]);
+
+      const [parsed] = JSON.parse(loggedText());
+      expect(parsed).toMatchObject({
+        allowedSenders: ["news@example.com", "@example.org"],
+        droppedCount: 4,
+        lastDroppedAt: "2024-03-01T00:00:00Z",
+      });
+    });
+
+    it("defaults the three fields in --json when the response omits them", async () => {
+      const legacySource: Partial<Source> = { ...emailSource };
+      delete legacySource.allowedSenders;
+      delete legacySource.droppedCount;
+      delete legacySource.lastDroppedAt;
+
+      await runList([legacySource as Source], ["--json"]);
+
+      const [parsed] = JSON.parse(loggedText());
+      expect(parsed).toMatchObject({
+        allowedSenders: [],
+        droppedCount: 0,
+        lastDroppedAt: null,
+      });
+    });
+
+    it("sets the list from the arguments without prompting", async () => {
+      process.stdin.isTTY = false;
+      process.stdout.isTTY = false;
+
+      const updateAllowedSenders = await runSenders(
+        ["set-allowed-senders", "def-456", "news@example.com", "@example.org"],
+        filteredSource,
+      );
+
+      expect(updateAllowedSenders).toHaveBeenCalledWith("def-456", {
+        allowedSenders: ["news@example.com", "@example.org"],
+      });
+      expect(loggedText()).toContain(
+        'Updated allowed senders for source "Email Source".',
+      );
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("clears the list and says every sender is now accepted", async () => {
+      const updateAllowedSenders = await runSenders(
+        ["clear-allowed-senders", "def-456"],
+        emailSource,
+      );
+
+      expect(updateAllowedSenders).toHaveBeenCalledWith("def-456", {
+        allowedSenders: [],
+      });
+      expect(loggedText()).toContain("it now accepts every sender.");
+    });
+
+    it("prints the source in the list shape with --json", async () => {
+      await runSenders(
+        ["set-allowed-senders", "def-456", "@example.org", "--json"],
+        filteredSource,
+      );
+
+      expect(JSON.parse(loggedText())).toMatchObject({
+        uuid: "def-456",
+        endpoint: "clip-ab12@in.markpost.io",
+        allowedSenders: ["news@example.com", "@example.org"],
+      });
+    });
+
+    it.each([
+      ["no response resource", null],
+      ["an unchanged, empty list", emailSource],
+    ])("fails when the server returns %s", async (_label, returned) => {
+      await runSenders(
+        ["set-allowed-senders", "def-456", "@example.org"],
+        returned,
+      );
+
+      expect(loggedText()).toContain(
+        "The server did not return the updated sender list.",
+      );
+      expect(loggedText()).toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it.each([
+      ["a timeout", { status: undefined }],
+      ["a server error", { status: 500 }],
+    ])("says the change may have applied after %s", async (_label, failure) => {
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      const error =
+        failure.status === undefined
+          ? new Error("Request timed out")
+          : new ApiRequestError("boom", failure.status);
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(error);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["clear-allowed-senders", "def-456"]);
+
+      expect(loggedText()).toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("does not suggest a change applied when BASE_URL is refused", async () => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      const { InvalidBaseUrlError } = await import("#src/libs/api.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(
+        new InvalidBaseUrlError("http://example.com"),
+      );
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["clear-allowed-senders", "def-456"]);
+
+      expect(loggedText()).not.toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("fails when a clear leaves senders behind", async () => {
+      await runSenders(["clear-allowed-senders", "def-456"], filteredSource);
+
+      expect(process.exitCode).toBe(1);
+    });
+
+    it.each([
+      "allowedSenders can only be set on an email source.",
+      "Each allowed sender must be a full email address (news@example.com) or a domain starting with @ (@example.com)",
+    ])("shows the server's rejection: %s", async (detail) => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(
+        new ApiRequestError(`Invalid Attribute: ${detail}`, 422),
+      );
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["set-allowed-senders", "abc-123", "nope"]);
+
+      expect(loggedText()).toContain(detail);
+      expect(loggedText()).toContain("HTTP 422");
+      expect(loggedText()).not.toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("reports a rejection through the --json failure contract", async () => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(
+        new ApiRequestError("Invalid Attribute: Bad sender", 422),
+      );
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand([
+        "set-allowed-senders",
+        "def-456",
+        "nope",
+        "--json",
+      ]);
+
+      expect(console.log).not.toHaveBeenCalled();
+      expect(
+        JSON.parse(vi.mocked(console.error).mock.calls[0][0] as string),
+      ).toEqual({
+        error: "fetch_failed",
+        message: expect.stringContaining("Bad sender"),
+      });
+      expect(process.exitCode).toBe(1);
+    });
+
+    it.each([
+      [["set-allowed-senders"], "at least one sender"],
+      [["set-allowed-senders", "def-456"], "clear-allowed-senders <uuid>"],
+      [["set-allowed-senders", "def-456", ""], "a blank sender"],
+      [["set-allowed-senders", "def-456", "@a.com", "  "], "a blank sender"],
+      [["clear-allowed-senders"], "requires a uuid"],
+      [["clear-allowed-senders", "  "], "requires a uuid"],
+      [["set-allowed-senders", "  ", "@example.org"], "requires a uuid"],
+      [
+        ["clear-allowed-senders", "def-456", "@example.org"],
+        'Unexpected argument "@example.org".',
+      ],
+      [["clear-allowed-senders", "def-456", "--yes"], "--yes is only"],
+    ])("rejects %j without sending anything", async (args, message) => {
+      const updateAllowedSenders = await runSenders(args, emailSource);
+
+      expect(updateAllowedSenders).not.toHaveBeenCalled();
+      expect(loggedText()).toContain(message);
+      expect(process.exitCode).toBe(1);
     });
   });
 
@@ -3466,7 +3736,7 @@ describe("runSourcesCommand", () => {
       expect(parsed).toEqual({
         error: "usage",
         message:
-          "--json is only supported by `sources list` and `sources test`.",
+          "--json is only supported by `sources list`, `sources test`, `sources set-allowed-senders`, and `sources clear-allowed-senders`.",
       });
       expect(process.exitCode).toBe(1);
     });

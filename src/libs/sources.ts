@@ -20,10 +20,34 @@ import {
   SourceTestInput,
   SourceTestResource,
   SourceTestResult,
+  UpdateAllowedSendersInput,
   UpdateSourceInput,
 } from "#src/types/sources.types.js";
 
 const JSON_API_CONTENT_TYPE = "application/vnd.api+json";
+
+// Sends one JSON:API `sources` write and unwraps the resource attributes,
+// letting any failure throw.
+const sendSourceWrite = async <TResource extends { attributes: unknown }>(
+  path: string,
+  method: "POST" | "PATCH",
+  attributes: object,
+): Promise<TResource["attributes"] | null> => {
+  const body = (await authedRequest(path, {
+    method,
+    headers: {
+      "Content-Type": JSON_API_CONTENT_TYPE,
+    },
+    body: JSON.stringify({
+      data: {
+        type: "sources",
+        attributes,
+      },
+    }),
+  })) as ApiResponse<TResource | null>;
+
+  return unwrapResourceAttributes(body);
+};
 
 // The shared write seam for source POST/PATCH endpoints: they all send the same
 // JSON:API `{ data: { type: 'sources', attributes } }` envelope and unwrap the
@@ -45,20 +69,7 @@ const writeSourceRequest = async <
   attributes: TInput,
 ): Promise<TResource["attributes"] | null> => {
   try {
-    const body = (await authedRequest(path, {
-      method,
-      headers: {
-        "Content-Type": JSON_API_CONTENT_TYPE,
-      },
-      body: JSON.stringify({
-        data: {
-          type: "sources",
-          attributes,
-        },
-      }),
-    })) as ApiResponse<TResource | null>;
-
-    return unwrapResourceAttributes(body);
+    return await sendSourceWrite<TResource>(path, method, attributes);
   } catch (error) {
     logApiFailure(context, error);
 
@@ -166,3 +177,15 @@ export const deleteSource = async (
     return null;
   }
 };
+
+// Unlike the writes above, failures throw, so the command can show the server's
+// own reason (a rejected entry, or a source that isn't an email source).
+export const updateAllowedSenders = async (
+  uuid: string,
+  input: UpdateAllowedSendersInput,
+): Promise<Source | null> =>
+  sendSourceWrite<SourceResource>(
+    `/api/sources/${encodeURIComponent(uuid)}`,
+    "PATCH",
+    input,
+  );
