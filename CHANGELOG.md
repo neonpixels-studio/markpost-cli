@@ -1,5 +1,18 @@
 # @markpost/cli
 
+## 0.1.0-alpha.3
+
+### Minor Changes
+
+- 6928165: Show an email source's allowed senders and dropped-mail count in `markpost sources list` (and `--json`), and add `markpost sources set-allowed-senders` and `clear-allowed-senders`.
+- f3aa50f: Add `markpost sources pause <uuid>` and `markpost sources resume <uuid>`.
+
+### Patch Changes
+
+- a692db5: `markpost push` of a note inside the output directory now creates it as already synced, so the next sync no longer writes a second copy; pushing the same path again reports that it was already pushed or synced.
+- 11c8161: A bulk `markpost push` that hits the API rate limit now waits and resumes with the same file instead of stopping. If it still cannot continue, or you press Ctrl-C while it waits, it lists the files that were not pushed.
+- f330d6c: Show the paused-source warning in `markpost sources test` output.
+
 ## 0.1.0-alpha.2
 
 ### Minor Changes
