@@ -11,7 +11,7 @@ import {
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
-import { describeRequestRejection } from "#src/libs/api.js";
+import { ApiRequestError, describeRequestRejection } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
 import {
@@ -294,6 +294,10 @@ const sendersUsageErrorFor = (
 
   if (!uuid) {
     return `\`sources ${subcommand}\` requires a uuid: \`markpost sources ${subcommand} <uuid>\`.`;
+  }
+
+  if (senders.some((sender) => sender.trim().length === 0)) {
+    return `\`sources ${subcommand}\` does not accept a blank sender.`;
   }
 
   return null;
@@ -1107,6 +1111,21 @@ const applyAllowedSenders = async (
   printSource(source);
 };
 
+const UNCONFIRMED_WRITE_HINT =
+  "The change may still have been applied; run `markpost sources list` to check.";
+
+// A 4xx means the server refused the write. Anything else (a timeout, a 5xx, an
+// unexpected body) leaves it unknown whether the list was replaced.
+const describeSendersFailure = (error: unknown): string => {
+  const reason = describeRequestRejection(error);
+
+  if (error instanceof ApiRequestError && !error.isServerError) {
+    return reason;
+  }
+
+  return `${reason.replace(/\.$/, "")}. ${UNCONFIRMED_WRITE_HINT}`;
+};
+
 // Shared by set-allowed-senders and clear-allowed-senders (an empty list).
 const allowedSendersCommand = async (
   uuid: string | undefined,
@@ -1124,7 +1143,7 @@ const allowedSendersCommand = async (
   } catch (error) {
     failWithMessage(
       sanitizeForTerminal(
-        `Failed to update allowed senders for source "${uuid}": ${describeRequestRejection(error)}`,
+        `Failed to update allowed senders for source "${uuid}": ${describeSendersFailure(error)}`,
       ),
       json,
     );

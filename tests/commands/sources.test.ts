@@ -774,6 +774,26 @@ describe("runSourcesCommand", () => {
       expect(loggedText()).toContain(
         "The server did not return the updated sender list.",
       );
+      expect(loggedText()).toContain("may still have been applied");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it.each([
+      ["a timeout", { status: undefined }],
+      ["a server error", { status: 500 }],
+    ])("says the change may have applied after %s", async (_label, failure) => {
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      const error =
+        failure.status === undefined
+          ? new Error("Request timed out")
+          : new ApiRequestError("boom", failure.status);
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(error);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand(["clear-allowed-senders", "def-456"]);
+
+      expect(loggedText()).toContain("may still have been applied");
       expect(process.exitCode).toBe(1);
     });
 
@@ -798,6 +818,7 @@ describe("runSourcesCommand", () => {
 
       expect(loggedText()).toContain(detail);
       expect(loggedText()).toContain("HTTP 422");
+      expect(loggedText()).not.toContain("may still have been applied");
       expect(process.exitCode).toBe(1);
     });
 
@@ -829,6 +850,8 @@ describe("runSourcesCommand", () => {
     it.each([
       [["set-allowed-senders"], "at least one sender"],
       [["set-allowed-senders", "def-456"], "clear-allowed-senders <uuid>"],
+      [["set-allowed-senders", "def-456", ""], "a blank sender"],
+      [["set-allowed-senders", "def-456", "@a.com", "  "], "a blank sender"],
       [["clear-allowed-senders"], "requires a uuid"],
       [
         ["clear-allowed-senders", "def-456", "@example.org"],

@@ -183,7 +183,7 @@ export const deleteSource = async (
 export const updateAllowedSenders = async (
   uuid: string,
   input: UpdateAllowedSendersInput,
-) =>
+): Promise<Source | null> =>
   sendSourceWrite<SourceResource>(
     `/api/sources/${encodeURIComponent(uuid)}`,
     "PATCH",
