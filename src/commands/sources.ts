@@ -11,7 +11,11 @@ import {
   updateSource,
 } from "#src/libs/sources.js";
 import { checkConfig } from "#src/libs/config.js";
-import { failWithMessage, messageFromError } from "#src/libs/errors.js";
+import {
+  failWithMessage,
+  messageFromError,
+  warnMessage,
+} from "#src/libs/errors.js";
 import {
   confirmRefusal,
   isInteractiveTerminal,
@@ -1284,6 +1288,16 @@ const colorizeSignatureStatus = (
   return (colorize ?? chalk.yellowBright)(displayText);
 };
 
+// Printed after the preview so a passing test on a paused source doesn't end
+// looking healthy.
+const printTestWarning = (warning: SourceTestResult["warning"]): void => {
+  if (!warning) {
+    return;
+  }
+
+  warnMessage(sanitizeForTerminal(warning));
+};
+
 // Every field here is untrusted API output, so each is stripped of control/ANSI
 // escapes before printing (see terminal.ts), exactly as `printSource` does.
 // `content` is coerced to a single line by the single-line sanitizer, which is
@@ -1327,6 +1341,7 @@ const printTestResult = (result: SourceTestResult): void => {
   console.log(
     `  frontmatter: ${sanitizeForTerminal(JSON.stringify(fieldMapping.frontmatter))}`,
   );
+  printTestWarning(result.warning);
 };
 
 const testSourceCommand = async (
