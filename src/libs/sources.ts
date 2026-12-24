@@ -1,6 +1,7 @@
 import {
   authedRequest,
   logApiFailure,
+  rethrowIfTimeout,
   unwrapResourceAttributes,
   unwrapResourceCollection,
 } from "#src/libs/api.js";
@@ -14,6 +15,7 @@ import {
   CreatedSourceResource,
   CreateSourceInput,
   RotateSourceSecretInput,
+  SetSourcePausedInput,
   Source,
   SourceListApiResponse,
   SourceResource,
@@ -24,6 +26,29 @@ import {
 } from "#src/types/sources.types.js";
 
 const JSON_API_CONTENT_TYPE = "application/vnd.api+json";
+
+// Sends one JSON:API `sources` write and unwraps the resource attributes,
+// letting any failure throw.
+const sendSourceWrite = async <TResource extends { attributes: unknown }>(
+  path: string,
+  method: "POST" | "PATCH",
+  attributes: object,
+): Promise<TResource["attributes"] | null> => {
+  const body = (await authedRequest(path, {
+    method,
+    headers: {
+      "Content-Type": JSON_API_CONTENT_TYPE,
+    },
+    body: JSON.stringify({
+      data: {
+        type: "sources",
+        attributes,
+      },
+    }),
+  })) as ApiResponse<TResource | null>;
+
+  return unwrapResourceAttributes(body);
+};
 
 // The shared write seam for source POST/PATCH endpoints: they all send the same
 // JSON:API `{ data: { type: 'sources', attributes } }` envelope and unwrap the
@@ -45,20 +70,7 @@ const writeSourceRequest = async <
   attributes: TInput,
 ): Promise<TResource["attributes"] | null> => {
   try {
-    const body = (await authedRequest(path, {
-      method,
-      headers: {
-        "Content-Type": JSON_API_CONTENT_TYPE,
-      },
-      body: JSON.stringify({
-        data: {
-          type: "sources",
-          attributes,
-        },
-      }),
-    })) as ApiResponse<TResource | null>;
-
-    return unwrapResourceAttributes(body);
+    return await sendSourceWrite<TResource>(path, method, attributes);
   } catch (error) {
     logApiFailure(context, error);
 
@@ -98,6 +110,41 @@ export const updateSource = async (
     "PATCH",
     input,
   );
+
+// Unlike `updateSource`, a rejection is thrown rather than logged and turned
+// into null, so `sources pause`/`resume` can report it as a single error (one
+// JSON object under `--json`).
+export const setSourcePaused = async (
+  uuid: string,
+  input: SetSourcePausedInput,
+): Promise<Source | null> =>
+  sendSourceWrite<SourceResource>(
+    `/api/sources/${encodeURIComponent(uuid)}`,
+    "PATCH",
+    input,
+  );
+
+// Best-effort and silent: it only words the `pause`/`resume` result, so a token
+// without `sources:read` must still be able to make the change. Null means
+// unknown. A timeout or unsafe BASE_URL still throws.
+export const fetchSourcePaused = async (
+  uuid: string,
+): Promise<boolean | null> => {
+  try {
+    const body = (await authedRequest("/api/sources")) as SourceListApiResponse;
+    const source = unwrapResourceCollection(
+      "fetchSourcePaused",
+      body,
+      "source",
+    ).find((candidate) => candidate.uuid === uuid.toLowerCase());
+
+    return source ? source.paused === true : null;
+  } catch (error) {
+    rethrowIfTimeout(error);
+
+    return null;
+  }
+};
 
 // Rotation reveals the freshly-generated signing secret exactly once, so its
 // response carries `providerSecret` like `createSource` does — hence the

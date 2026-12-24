@@ -137,6 +137,12 @@ export type UpdateSourceInput = {
   fieldMapping?: FieldMappingConfig | null;
 };
 
+// The `paused` half of the same PATCH, sent by `sources pause` and
+// `sources resume`.
+export type SetSourcePausedInput = {
+  paused: boolean;
+};
+
 // Mirrors markpost's POST /api/sources/[uuid]/rotate-secret payload. Only a
 // manual-secret provider (stripe) supplies `providerSecret`; for a generated
 // provider (github/zapier/shortcuts) it is omitted and markpost mints a fresh

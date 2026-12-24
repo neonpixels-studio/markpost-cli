@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSource,
   deleteSource,
+  fetchSourcePaused,
   fetchSources,
   rotateSourceEndpoint,
   rotateSourceSecret,
+  setSourcePaused,
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
@@ -444,6 +446,75 @@ describe("updateSource", () => {
     expect(
       await updateSource("abc-123", { routeFolder: "00-fixed/" }),
     ).toBeNull();
+  });
+});
+
+describe("setSourcePaused", () => {
+  it("PATCHes only paused on the encoded uuid and returns the source", async () => {
+    mockFetch({ data: { attributes: { ...mockSource, paused: true } } });
+
+    const result = await setSourcePaused("a/b", { paused: true });
+
+    expect(result?.paused).toBe(true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://example.com/api/sources/a%2Fb",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          data: { type: "sources", attributes: { paused: true } },
+        }),
+      }),
+    );
+  });
+
+  it("throws the server's rejection without logging it", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch(
+      { data: { errors: [{ title: "Forbidden", detail: "No scope." }] } },
+      false,
+    );
+
+    await expect(setSourcePaused("abc-123", { paused: false })).rejects.toThrow(
+      "Forbidden: No scope.",
+    );
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("fetchSourcePaused", () => {
+  const listOf = (paused: boolean) => ({
+    data: [{ attributes: { ...mockSource, paused } }],
+  });
+
+  it.each([true, false])("returns a paused value of %s", async (paused) => {
+    mockFetch(listOf(paused));
+
+    expect(await fetchSourcePaused("ABC-123")).toBe(paused);
+  });
+
+  it("returns null when the uuid is not listed", async () => {
+    mockFetch(listOf(true));
+
+    expect(await fetchSourcePaused("other")).toBeNull();
+  });
+
+  it("returns null silently when the list cannot be read", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch(
+      { data: { errors: [{ title: "Forbidden", detail: "No scope." }] } },
+      false,
+    );
+
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it("rejects on a timeout", async () => {
+    mockFetchTimeout();
+
+    await expect(fetchSourcePaused("abc-123")).rejects.toBeInstanceOf(
+      ApiTimeoutError,
+    );
   });
 });
 

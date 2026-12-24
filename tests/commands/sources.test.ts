@@ -24,6 +24,8 @@ vi.mock("#src/libs/sources.js", () => ({
   rotateSourceSecret: vi.fn(),
   rotateSourceEndpoint: vi.fn(),
   testSource: vi.fn(),
+  setSourcePaused: vi.fn(),
+  fetchSourcePaused: vi.fn(),
 }));
 vi.mock("@inquirer/prompts", () => ({
   input: vi.fn(),
@@ -530,7 +532,7 @@ describe("runSourcesCommand", () => {
       expect(fetchSources).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining(
-          "--json is only supported by `sources list` and `sources test`.",
+          "--json is only supported by `sources list`, `sources test`, `sources pause`, and `sources resume`.",
         ),
       );
       expect(process.exitCode).toBe(1);
@@ -2859,6 +2861,123 @@ describe("runSourcesCommand", () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  describe.each([
+    {
+      subcommand: "pause",
+      paused: true,
+      state: "paused (not ingesting)",
+    },
+    { subcommand: "resume", paused: false, state: "active" },
+  ])("$subcommand", ({ subcommand, paused, state }) => {
+    const resultSource: Source = { ...webhookSource, paused };
+
+    const loadMocks = async (wasPaused: boolean | null) => {
+      const { fetchSourcePaused, setSourcePaused } =
+        await import("#src/libs/sources.js");
+      vi.mocked(fetchSourcePaused).mockResolvedValue(wasPaused);
+      vi.mocked(setSourcePaused).mockResolvedValue(resultSource);
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      return { fetchSourcePaused, setSourcePaused, runSourcesCommand };
+    };
+
+    it("sets paused and prints the name and new state without prompting", async () => {
+      process.stdin.isTTY = false;
+      process.stdout.isTTY = false;
+      const { setSourcePaused, runSourcesCommand } = await loadMocks(!paused);
+      const prompts = await import("@inquirer/prompts");
+
+      await runSourcesCommand([subcommand, "abc-123"]);
+
+      expect(setSourcePaused).toHaveBeenCalledWith("abc-123", { paused });
+      expect(console.log).toHaveBeenCalledWith(
+        `Source "Webhook Source" is now ${state}.`,
+      );
+      expect(prompts.confirm).not.toHaveBeenCalled();
+      expect(prompts.select).not.toHaveBeenCalled();
+      expect(prompts.input).not.toHaveBeenCalled();
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("succeeds and says so when already in that state", async () => {
+      const { setSourcePaused, runSourcesCommand } = await loadMocks(paused);
+
+      await runSourcesCommand([subcommand, "abc-123"]);
+
+      expect(setSourcePaused).toHaveBeenCalledWith("abc-123", { paused });
+      expect(console.log).toHaveBeenCalledWith(
+        `Source "Webhook Source" is already ${state}.`,
+      );
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("prints the source in the list shape for --json", async () => {
+      const { fetchSourcePaused, runSourcesCommand } = await loadMocks(null);
+
+      await runSourcesCommand([subcommand, "abc-123", "--json"]);
+
+      expect(fetchSourcePaused).not.toHaveBeenCalled();
+      expect(console.log).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(loggedText())).toEqual({
+        ...resultSource,
+        endpoint: "https://ingest.markpost.io/v1/hooks/wh_abc12345",
+      });
+    });
+
+    it.each([
+      [400, "Invalid Parameter: The uuid parameter is missing or malformed."],
+      [404, "Not Found: No source was found for the given uuid."],
+      [403, "Forbidden: missing the `sources:write` scope."],
+    ])("exits 1 with the server's error on a %i", async (status, detail) => {
+      const { setSourcePaused, runSourcesCommand } = await loadMocks(null);
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      vi.mocked(setSourcePaused).mockRejectedValue(
+        new ApiRequestError(detail, status),
+      );
+
+      await runSourcesCommand([subcommand, "abc-123", "--json"]);
+
+      expect(console.log).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledTimes(1);
+      const failure = JSON.parse(loggedText());
+      expect(failure.error).toBe("fetch_failed");
+      expect(failure.message).toContain(`HTTP ${status}`);
+      expect(failure.message).toContain(detail);
+      expect(process.exitCode).toBe(1);
+    });
+
+    it.each([
+      ["no source", null],
+      ["the old state", { ...webhookSource, paused: !paused }],
+    ])("exits 1 when the server returns %s", async (_label, returned) => {
+      const { setSourcePaused, runSourcesCommand } = await loadMocks(null);
+      vi.mocked(setSourcePaused).mockResolvedValue(returned);
+
+      await runSourcesCommand([subcommand, "abc-123"]);
+
+      expect(console.log).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("requires a uuid", async () => {
+      const { setSourcePaused, runSourcesCommand } = await loadMocks(null);
+
+      await runSourcesCommand([subcommand]);
+
+      expect(setSourcePaused).not.toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        `\`sources ${subcommand}\` requires a uuid: \`markpost sources ${subcommand} <uuid>\`.`,
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("is listed in the usage text", async () => {
+      const { USAGE } = await import("#src/commands/sources.js");
+
+      expect(USAGE).toContain(`${subcommand} <uuid>`);
+    });
+  });
+
   describe("test", () => {
     const testResult: SourceTestResult = {
       provider: "github",
@@ -3395,7 +3514,7 @@ describe("runSourcesCommand", () => {
       expect(parsed).toEqual({
         error: "usage",
         message:
-          "--json is only supported by `sources list` and `sources test`.",
+          "--json is only supported by `sources list`, `sources test`, `sources pause`, and `sources resume`.",
       });
       expect(process.exitCode).toBe(1);
     });
