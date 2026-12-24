@@ -18,13 +18,18 @@ import {
   STDIN_ARGUMENT,
   STDIN_LABEL,
 } from "#src/libs/stdin.js";
+import { findVaultPlacement } from "#src/libs/vault-placement.js";
+import { forgetLedgerEntriesAtPath } from "#src/libs/vault-ledger.js";
+import type { VaultPlacement } from "#src/libs/vault-placement.js";
 import type { ReadInput, ParsedNote } from "#src/libs/stdin.js";
 
 export const USAGE = `Usage: markpost push [--dry-run] <path...>
        markpost push [--dry-run] -
 
   path       One or more markdown files, directories (recursed for .md files),
-             or glob patterns to create records from
+             or glob patterns to create records from. A file inside the
+             output directory is saved as already synced; other files and stdin
+             stay pending for the next sync
   -          Read a single note from stdin (e.g. \`pbpaste | markpost push -\`).
              The title is the note's first "# " heading, else "Note <timestamp>".
              Frontmatter and tags are handled as for a file. Use it at most once
@@ -46,6 +51,9 @@ const FLAG_PREFIX = "--";
 // literal path, even if it starts with dashes — the standard escape hatch for a
 // file whose name would otherwise look like a flag (e.g. `push -- --notes.md`).
 const OPTIONS_END = "--";
+
+// markpost answers 409 when another record already uses the file path sent.
+const CONFLICT_STATUS_CODE = 409;
 
 // `systemicError` is set only when this file failed for a reason that will
 // recur for every other file (auth/5xx). Carrying it on the result rather than
@@ -105,29 +113,100 @@ const warnIfTagsLineUnparseable = (
   );
 };
 
-// One thing to push: a label for output plus a loader, so files and piped
-// stdin share the same push, error and summary handling.
+const warnIfPathUnstorable = (
+  filePath: string,
+  placement: VaultPlacement | null,
+): void => {
+  if (!placement || placement.filePath !== null) {
+    return;
+  }
+
+  console.error(
+    chalk.yellow(
+      sanitizeForTerminal(
+        `Warning: markpost cannot store the path of "${filePath}" (${placement.violation}); it was saved as synced without one, so pushing it again creates another record.`,
+      ),
+    ),
+  );
+};
+
+// `sync` may have tracked this file for a record since deleted on the server;
+// `records deletions` must not prune it now that a new record owns it.
+const releaseFromLedger = (placement: VaultPlacement | null): void => {
+  if (!placement?.filePath) {
+    return;
+  }
+
+  try {
+    forgetLedgerEntriesAtPath(placement.filePath);
+  } catch (error) {
+    console.error(
+      chalk.yellow(
+        sanitizeForTerminal(
+          `Warning: could not update the written-files ledger for "${placement.filePath}"; \`records deletions --apply\` may still remove it: ${toMessage(error)}`,
+        ),
+      ),
+    );
+  }
+};
+
+// A timeout, a 5xx or a lost response can follow a create the server saved; only
+// a 4xx proves there is no new record.
+const mayHaveCreatedRecord = (error: unknown): boolean =>
+  !(error instanceof ApiRequestError) || error.isServerError;
+
+const isPathConflict = (
+  error: unknown,
+  placement: VaultPlacement | null,
+): boolean =>
+  Boolean(placement?.filePath) &&
+  error instanceof ApiRequestError &&
+  error.statusCode === CONFLICT_STATUS_CODE;
+
+const describePushFailure = (
+  filePath: string,
+  error: unknown,
+  placement: VaultPlacement | null,
+): string => {
+  if (isPathConflict(error, placement)) {
+    return `Not pushed "${filePath}": already pushed or synced, since a record uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated. If this note was never pushed or synced, another record holds that path: rename the file and push again.`;
+  }
+
+  return `Failed to push "${filePath}": ${describeRequestRejection(error)}`;
+};
+
+// One thing to push: a label for output plus loaders, so files and piped
+// stdin share the same push, error and summary handling. `locate` finds a note
+// that is already in the vault; stdin never is.
 interface PushTarget {
   filePath: string;
   load: () => ParsedNote;
+  locate: () => VaultPlacement | null;
 }
 
 const fileTarget = (filePath: string): PushTarget => ({
   filePath,
   load: () => readMarkdown(filePath),
+  locate: () => findVaultPlacement(filePath),
 });
 
 const pushFile = async ({
   filePath,
   load,
+  locate,
 }: PushTarget): Promise<PushResult> => {
+  let placement: VaultPlacement | null = null;
+
   try {
     const { title, content, tags, tagsLineUnparseable } = load();
     warnIfTagsLineUnparseable(filePath, tagsLineUnparseable);
 
-    const record = await createRecord(title, content, tags);
+    placement = locate();
+
+    const record = await createRecord(title, content, tags, placement);
 
     if (!record) {
+      releaseFromLedger(placement);
       console.error(
         chalk.redBright(sanitizeForTerminal(`Failed to push "${filePath}".`)),
       );
@@ -143,8 +222,14 @@ const pushFile = async ({
         sanitizeForTerminal(`Pushed "${record.title}" (${record.uuid})`),
       ),
     );
+    releaseFromLedger(placement);
+    warnIfPathUnstorable(filePath, placement);
     return { filePath, pushed: true };
   } catch (error) {
+    if (mayHaveCreatedRecord(error)) {
+      releaseFromLedger(placement);
+    }
+
     // A timeout must abort the whole batch, not be logged per-file and
     // retried on the next one: 50 stalled files would otherwise burn
     // 50 × the timeout before reporting. `runPushCommand`'s catch reports it
@@ -160,9 +245,7 @@ const pushFile = async ({
 
     console.error(
       chalk.redBright(
-        sanitizeForTerminal(
-          `Failed to push "${filePath}": ${describeRequestRejection(error)}`,
-        ),
+        sanitizeForTerminal(describePushFailure(filePath, error, placement)),
       ),
     );
     return { filePath, pushed: false };
@@ -313,7 +396,9 @@ const pushStdin = async (
     return;
   }
 
-  const run = await pushFiles([{ filePath: STDIN_LABEL, load: () => note }]);
+  const run = await pushFiles([
+    { filePath: STDIN_LABEL, load: () => note, locate: () => null },
+  ]);
   reportSummary(run, 0);
 };
 
