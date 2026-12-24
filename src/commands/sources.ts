@@ -1436,7 +1436,8 @@ const applyPaused = async (
   const wasPaused = json ? null : await fetchSourcePaused(uuid);
   const source = await setSourcePaused(uuid, { paused });
 
-  if (!source || isPaused(source) !== paused) {
+  // Raw comparison: a missing `paused` must not confirm a resume.
+  if (!source || source.paused !== paused) {
     throw new Error("The server did not return the source in the new state.");
   }
 

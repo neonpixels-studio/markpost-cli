@@ -2949,6 +2949,10 @@ describe("runSourcesCommand", () => {
     it.each([
       ["no source", null],
       ["the old state", { ...webhookSource, paused: !paused }],
+      [
+        "no paused value",
+        { ...webhookSource, paused: undefined as unknown as boolean },
+      ],
     ])("exits 1 when the server returns %s", async (_label, returned) => {
       const { setSourcePaused, runSourcesCommand } = await loadMocks(null);
       vi.mocked(setSourcePaused).mockResolvedValue(returned);

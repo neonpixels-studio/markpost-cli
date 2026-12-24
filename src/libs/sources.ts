@@ -125,7 +125,9 @@ export const setSourcePaused = async (
 
 // Best-effort and silent: it only words the `pause`/`resume` result, so a token
 // without `sources:read` must still be able to make the change. Every failure,
-// a timeout included, is null (unknown) so it can never block the write.
+// a timeout included, is null (unknown), and it gives up quickly so the write
+// isn't held back. Reads the list without `unwrapResourceCollection`, which
+// would log an unrelated malformed source.
 export const fetchSourcePaused = async (
   uuid: string,
 ): Promise<boolean | null> => {
@@ -133,15 +135,13 @@ export const fetchSourcePaused = async (
     const body = (await authedRequest(
       "/api/sources",
       {},
-      { recordAuthFailures: false },
+      { optionalRead: true },
     )) as SourceListApiResponse;
-    const source = unwrapResourceCollection(
-      "fetchSourcePaused",
-      body,
-      "source",
-    ).find((candidate) => candidate.uuid === uuid.toLowerCase());
+    const resource = body.data?.find(
+      (candidate) => candidate?.attributes?.uuid === uuid.toLowerCase(),
+    );
 
-    return source ? source.paused === true : null;
+    return resource ? resource.attributes.paused === true : null;
   } catch {
     return null;
   }

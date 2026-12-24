@@ -12,7 +12,7 @@ import {
   updateSource,
 } from "#src/libs/sources.js";
 import { hasSeenAuthFailure } from "#src/libs/alpha.js";
-import { ApiTimeoutError } from "#src/libs/api.js";
+import { ApiTimeoutError, OPTIONAL_READ_TIMEOUT_MS } from "#src/libs/api.js";
 import { logErrorMessage } from "#src/libs/errors.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
 import {
@@ -491,6 +491,28 @@ describe("fetchSourcePaused", () => {
     mockFetch(listOf(paused));
 
     expect(await fetchSourcePaused("ABC-123")).toBe(paused);
+  });
+
+  it("skips a resource with no attributes without logging it", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch({ data: [{}, ...listOf(true).data] });
+
+    expect(await fetchSourcePaused("abc-123")).toBe(true);
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not retry and uses the short timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: () => Promise.resolve({}),
+    });
+
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(OPTIONAL_READ_TIMEOUT_MS);
+    timeout.mockRestore();
   });
 
   it("returns null when the uuid is not listed", async () => {

@@ -76,13 +76,14 @@ export const getApiToken = (): string | undefined => {
 // hung connection blocks the sync — and any unattended cron run — forever;
 // `AbortSignal.timeout` makes a stalled request fail loud instead.
 export const API_REQUEST_TIMEOUT_MS = 30_000;
+export const OPTIONAL_READ_TIMEOUT_MS = 3_000;
 
 // A timeout must be distinguishable from an ordinary API failure so it
 // surfaces as its own clear message (fail loud) rather than being logged as
 // a generic error or collapsing into a silent empty result.
 export class ApiTimeoutError extends Error {
-  constructor(url: string) {
-    super(`Request to ${url} timed out after ${API_REQUEST_TIMEOUT_MS}ms`);
+  constructor(url: string, timeoutMs: number = API_REQUEST_TIMEOUT_MS) {
+    super(`Request to ${url} timed out after ${timeoutMs}ms`);
     this.name = "ApiTimeoutError";
   }
 }
@@ -147,18 +148,19 @@ const readBody = async (response: Response): Promise<unknown> => {
 export const apiFetch = async (
   url: string,
   init: Omit<RequestInit, "signal"> = {},
+  timeoutMs: number = API_REQUEST_TIMEOUT_MS,
 ): Promise<ApiFetchResult> => {
   try {
     const response = await fetch(url, {
       ...init,
-      signal: AbortSignal.timeout(API_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await readBody(response);
 
     return { response, body };
   } catch (error) {
     if (isTimeoutAbort(error)) {
-      throw new ApiTimeoutError(url);
+      throw new ApiTimeoutError(url, timeoutMs);
     }
 
     throw error;
@@ -420,7 +422,7 @@ const toErrorArray = (value: unknown): ApiError[] =>
 export const assertApiSuccess = (
   response: Response,
   body: unknown,
-  { recordAuthFailures = true }: { recordAuthFailures?: boolean } = {},
+  { optionalRead = false }: { optionalRead?: boolean } = {},
 ): void => {
   const envelope = body as ApiErrorEnvelope | undefined;
   // Combine both shapes rather than falling back from one to the other:
@@ -436,7 +438,7 @@ export const assertApiSuccess = (
     return;
   }
 
-  if (recordAuthFailures && AUTH_STATUS_CODES.includes(response.status)) {
+  if (!optionalRead && AUTH_STATUS_CODES.includes(response.status)) {
     recordAuthFailure();
   }
 
@@ -471,9 +473,9 @@ const RETRY_AFTER_STATUS_CODES = [
 export type AuthedRequestOptions = {
   // Injectable so tests retry without real delays.
   sleep?: (milliseconds: number) => Promise<void>;
-  // False for an optional read, so its 401/403 doesn't add the
-  // "Authentication failed" notice to a command that otherwise succeeded.
-  recordAuthFailures?: boolean;
+  // For a read the command can do without: one attempt, a short timeout, and
+  // no "Authentication failed" notice for its 401/403.
+  optionalRead?: boolean;
 };
 
 const defaultSleep = (milliseconds: number): Promise<void> =>
@@ -532,14 +534,19 @@ const sendAuthedRequest = (
   init: Omit<RequestInit, "headers" | "signal"> & {
     headers?: Record<string, string>;
   },
+  timeoutMs?: number,
 ): Promise<ApiFetchResult> =>
-  apiFetch(`${getBaseUrl()}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${getApiToken()}`,
-      ...init.headers,
+  apiFetch(
+    `${getBaseUrl()}${path}`,
+    {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${getApiToken()}`,
+        ...init.headers,
+      },
     },
-  });
+    timeoutMs,
+  );
 
 // Single seam for talking to the markpost API: prefixes the base URL,
 // attaches the bearer token, throws with the server's real error detail on
@@ -564,14 +571,16 @@ export const authedRequestWithHeaders = async (
   options: AuthedRequestOptions = {},
 ): Promise<AuthedRequestResult> => {
   const sleep = options.sleep ?? defaultSleep;
-  const maxAttempts = isGetRequest(init) ? MAX_GET_ATTEMPTS : 1;
+  const retries = isGetRequest(init) && !options.optionalRead;
+  const maxAttempts = retries ? MAX_GET_ATTEMPTS : 1;
+  const timeoutMs = options.optionalRead ? OPTIONAL_READ_TIMEOUT_MS : undefined;
   let attempt = 1;
-  let result = await sendAuthedRequest(path, init);
+  let result = await sendAuthedRequest(path, init, timeoutMs);
 
   while (attempt < maxAttempts && isRetryableStatus(result.response.status)) {
     await sleep(retryDelayMs(result.response, attempt));
     attempt++;
-    result = await sendAuthedRequest(path, init);
+    result = await sendAuthedRequest(path, init, timeoutMs);
   }
 
   assertApiSuccess(result.response, result.body, options);
