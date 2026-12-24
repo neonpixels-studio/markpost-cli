@@ -3,14 +3,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createSource,
   deleteSource,
+  fetchSourcePaused,
   fetchSources,
   rotateSourceEndpoint,
   rotateSourceSecret,
+  setSourcePaused,
   testSource,
   updateAllowedSenders,
   updateSource,
 } from "#src/libs/sources.js";
-import { ApiTimeoutError } from "#src/libs/api.js";
+import { hasSeenAuthFailure } from "#src/libs/alpha.js";
+import {
+  API_REQUEST_TIMEOUT_MS,
+  ApiTimeoutError,
+  OPTIONAL_READ_TIMEOUT_MS,
+} from "#src/libs/api.js";
 import { logErrorMessage } from "#src/libs/errors.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
 import {
@@ -448,6 +455,120 @@ describe("updateSource", () => {
     expect(
       await updateSource("abc-123", { routeFolder: "00-fixed/" }),
     ).toBeNull();
+  });
+});
+
+describe("setSourcePaused", () => {
+  it("PATCHes only paused on the encoded uuid and returns the source", async () => {
+    mockFetch({ data: { attributes: { ...mockSource, paused: true } } });
+
+    const result = await setSourcePaused("a/b", { paused: true });
+
+    expect(result?.paused).toBe(true);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://example.com/api/sources/a%2Fb",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          data: { type: "sources", attributes: { paused: true } },
+        }),
+      }),
+    );
+  });
+
+  it("rejects with ApiTimeoutError using the standard timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    mockFetchTimeout();
+
+    await expect(
+      setSourcePaused("abc-123", { paused: true }),
+    ).rejects.toBeInstanceOf(ApiTimeoutError);
+    expect(timeout).toHaveBeenCalledWith(API_REQUEST_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
+  it("throws the server's rejection without logging it", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch(
+      { data: { errors: [{ title: "Forbidden", detail: "No scope." }] } },
+      false,
+    );
+
+    await expect(setSourcePaused("abc-123", { paused: false })).rejects.toThrow(
+      "Forbidden: No scope.",
+    );
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("fetchSourcePaused", () => {
+  const listOf = (paused: boolean) => ({
+    data: [{ attributes: { ...mockSource, paused } }],
+  });
+
+  it.each([true, false])("returns a paused value of %s", async (paused) => {
+    mockFetch(listOf(paused));
+
+    expect(await fetchSourcePaused("ABC-123")).toBe(paused);
+  });
+
+  it("skips a resource with no attributes without logging it", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch({ data: [{}, ...listOf(true).data] });
+
+    expect(await fetchSourcePaused("abc-123")).toBe(true);
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not retry and uses the short timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: () => Promise.resolve({}),
+    });
+
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(timeout).toHaveBeenCalledWith(OPTIONAL_READ_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
+  it("returns null when the uuid is not listed", async () => {
+    mockFetch(listOf(true));
+
+    expect(await fetchSourcePaused("other")).toBeNull();
+  });
+
+  it("returns null silently when the list cannot be read", async () => {
+    vi.mocked(logErrorMessage).mockClear();
+    mockFetch(
+      { data: { errors: [{ title: "Forbidden", detail: "No scope." }] } },
+      false,
+    );
+
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
+    expect(logErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403])(
+    "does not record a %i as an auth failure",
+    async (status) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        json: () => Promise.resolve({}),
+      });
+
+      expect(await fetchSourcePaused("abc-123")).toBeNull();
+      expect(hasSeenAuthFailure()).toBe(false);
+    },
+  );
+
+  it("returns null on a timeout so the write is still sent", async () => {
+    mockFetchTimeout();
+
+    expect(await fetchSourcePaused("abc-123")).toBeNull();
   });
 });
 

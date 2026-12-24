@@ -5,9 +5,11 @@ import {
   createSource,
   updateAllowedSenders,
   deleteSource,
+  fetchSourcePaused,
   fetchSources,
   rotateSourceEndpoint,
   rotateSourceSecret,
+  setSourcePaused,
   testSource,
   updateSource,
 } from "#src/libs/sources.js";
@@ -69,7 +71,7 @@ const CLEAR_FIELD_MAPPING_KEY_SENTINEL = "-";
 // "clear the whole stored mapping" value, without opening any prompt.
 const CLEAR_FIELD_MAPPING_FLAG = "clear-field-mapping";
 
-export const USAGE = `Usage: markpost sources <list|create|update|delete|rotate-secret|rotate-endpoint|test|set-allowed-senders|clear-allowed-senders> [uuid]
+export const USAGE = `Usage: markpost sources <list|create|update|delete|rotate-secret|rotate-endpoint|test|pause|resume|set-allowed-senders|clear-allowed-senders> [uuid]
 
   list                    List all sources, with an email source's allowed senders and dropped mail (pass --json for machine-readable output)
   create                  Create a new source (prompts for details)
@@ -81,7 +83,9 @@ export const USAGE = `Usage: markpost sources <list|create|update|delete|rotate-
   delete [uuid]           Delete a source; prompts to pick one if uuid is omitted. Asks to confirm first; pass a uuid with --yes to skip the prompt (for scripts)
   rotate-secret [uuid]    Rotate a provider source's signing secret; prompts to pick one if uuid is omitted
   rotate-endpoint [uuid]  Replace a webhook source's ingest URL (the old URL stops working immediately; email sources can't be rotated); prompts to pick one if uuid is omitted. Asks to confirm first; pass a uuid with --yes to skip the prompt (for scripts)
-  test <uuid>             Preview signature verification and field mapping for a source against a sample payload, without a real delivery (pass --json for machine-readable output, --payload '<json object>' to test against a custom sample instead of the server's default)`;
+  test <uuid>             Preview signature verification and field mapping for a source against a sample payload, without a real delivery (pass --json for machine-readable output, --payload '<json object>' to test against a custom sample instead of the server's default)
+  pause <uuid>            Stop a source from ingesting, without prompting (pass --json for machine-readable output)
+  resume <uuid>           Start a paused source ingesting again, without prompting (pass --json for machine-readable output)`;
 
 export const buildEndpointUrl = (
   sourceType: SourceType,
@@ -123,14 +127,28 @@ const SENDERS_SUBCOMMANDS = new Set([
   CLEAR_SENDERS_SUBCOMMAND,
 ]);
 
+const PAUSE_SUBCOMMAND = "pause";
+const RESUME_SUBCOMMAND = "resume";
+
 // The subcommands `--json` is meaningful for: `list` (renders a JSON array),
-// `test` (renders a JSON diagnostic), and the allowed-sender writes (render the
-// source). Every other subcommand is interactive or emits a one-off human
-// result, so --json is rejected for them (see usageErrorFor).
+// `test` (renders a JSON diagnostic), and `pause`/`resume` and the
+// allowed-sender writes (render the source). Every other subcommand is
+// interactive or emits a one-off human result, so --json is rejected for them
+// (see usageErrorFor).
 const JSON_SUBCOMMANDS = new Set([
   LIST_SUBCOMMAND,
   TEST_SUBCOMMAND,
+  PAUSE_SUBCOMMAND,
+  RESUME_SUBCOMMAND,
   ...SENDERS_SUBCOMMANDS,
+]);
+
+// Non-interactive subcommands that act on exactly one source and never open a
+// picker.
+const UUID_REQUIRED_SUBCOMMANDS = new Set([
+  TEST_SUBCOMMAND,
+  PAUSE_SUBCOMMAND,
+  RESUME_SUBCOMMAND,
 ]);
 
 // `list` acts on every source and `create` always prompts for its own
@@ -180,6 +198,8 @@ const SOURCES_HANDLERS = new Map<
     (uuid, json, _skipConfirm, payload) =>
       testSourceCommand(uuid, json, payload),
   ],
+  [PAUSE_SUBCOMMAND, (uuid, json) => setPausedCommand(uuid, json, true)],
+  [RESUME_SUBCOMMAND, (uuid, json) => setPausedCommand(uuid, json, false)],
 ]);
 
 // The verb in each confirming subcommand's "... without a prompt" refusal.
@@ -334,7 +354,7 @@ const usageErrorFor = (
   // `sources create --json | jq` would otherwise "succeed" with human text on
   // stdout, losing the one-time signing secret it was trying to capture.
   if (json && (subcommand === undefined || !JSON_SUBCOMMANDS.has(subcommand))) {
-    return `--json is only supported by \`sources ${LIST_SUBCOMMAND}\`, \`sources ${TEST_SUBCOMMAND}\`, \`sources ${SET_SENDERS_SUBCOMMAND}\`, and \`sources ${CLEAR_SENDERS_SUBCOMMAND}\`.`;
+    return `--json is only supported by \`sources ${LIST_SUBCOMMAND}\`, \`sources ${TEST_SUBCOMMAND}\`, \`sources ${PAUSE_SUBCOMMAND}\`, \`sources ${RESUME_SUBCOMMAND}\`, \`sources ${SET_SENDERS_SUBCOMMAND}\`, and \`sources ${CLEAR_SENDERS_SUBCOMMAND}\`.`;
   }
 
   // A stray positional past the subcommand itself, mistaken for a uuid —
@@ -352,11 +372,11 @@ const usageErrorFor = (
     return `\`sources ${subcommand}\` takes no arguments.`;
   }
 
-  // `test` acts on exactly one source and never opens a picker, so it needs an
+  // These act on exactly one source and never open a picker, so they need an
   // explicit uuid — mirroring the `--yes` delete contract. Checked before the
   // interactivity guard since it holds whether or not the terminal is a TTY.
-  if (subcommand === TEST_SUBCOMMAND && !uuid) {
-    return `\`sources ${TEST_SUBCOMMAND}\` requires a uuid: \`markpost sources ${TEST_SUBCOMMAND} <uuid>\`.`;
+  if (UUID_REQUIRED_SUBCOMMANDS.has(subcommand ?? "") && !uuid) {
+    return `\`sources ${subcommand}\` requires a uuid: \`markpost sources ${subcommand} <uuid>\`.`;
   }
 
   const sendersError = sendersUsageErrorFor(subcommand, uuid, senders);
@@ -584,12 +604,14 @@ const printFieldMapping = (
 // counts as active in both the human and JSON views.
 const isPaused = (source: Source): boolean => source.paused === true;
 
+const PAUSED_STATE_LABEL = "paused (not ingesting)";
+
 const printPausedNotice = (source: Source): void => {
   if (!isPaused(source)) {
     return;
   }
 
-  console.log(chalk.yellowBright("  status:    paused (not ingesting)"));
+  console.log(chalk.yellowBright(`  status:    ${PAUSED_STATE_LABEL}`));
 };
 
 // The response is untrusted, so a missing or non-array list reads as empty.
@@ -1590,4 +1612,74 @@ const testSourceCommand = async (
   }
 
   printTestResult(result);
+};
+
+const pausedStateLabel = (paused: boolean): string =>
+  paused ? PAUSED_STATE_LABEL : "active";
+
+const pausedResultMessage = (
+  source: Source,
+  paused: boolean,
+  wasPaused: boolean | null,
+): string => {
+  const name = sanitizeForTerminal(source.name);
+  const state = pausedStateLabel(paused);
+
+  if (wasPaused === paused) {
+    return `Source "${name}" is already ${state}.`;
+  }
+
+  return `Source "${name}" is now ${state}.`;
+};
+
+// The PATCH is sent even when the source is already in the requested state, so
+// a key without `sources:write` fails the same way either way.
+const applyPaused = async (
+  uuid: string,
+  json: boolean,
+  paused: boolean,
+): Promise<void> => {
+  // `--json` prints only the source, so the earlier state isn't needed.
+  const wasPaused = json ? null : await fetchSourcePaused(uuid);
+  const source = await setSourcePaused(uuid, { paused });
+
+  // Raw comparison: a missing `paused` must not confirm a resume.
+  if (!source || source.paused !== paused) {
+    throw new Error("The server did not return the source in the new state.");
+  }
+
+  if (json) {
+    printJson(serializeSourceForJson(source));
+    return;
+  }
+
+  console.log(
+    chalk.greenBright(pausedResultMessage(source, paused, wasPaused)),
+  );
+  printSource(source);
+};
+
+const setPausedCommand = async (
+  uuid: string | undefined,
+  json: boolean,
+  paused: boolean,
+): Promise<void> => {
+  const subcommand = paused ? PAUSE_SUBCOMMAND : RESUME_SUBCOMMAND;
+
+  // usageErrorFor already rejects a missing uuid; this keeps the type honest.
+  if (!uuid) {
+    failWithMessage(`\`sources ${subcommand}\` requires a uuid.`, json);
+    return;
+  }
+
+  try {
+    await applyPaused(uuid, json, paused);
+  } catch (error) {
+    failWithMessage(
+      sanitizeForTerminal(
+        `Failed to ${subcommand} source "${uuid}": ${describeRequestRejection(error)}`,
+      ),
+      json,
+    );
+  }
 };

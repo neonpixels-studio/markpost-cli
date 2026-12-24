@@ -14,6 +14,7 @@ import {
   CreatedSourceResource,
   CreateSourceInput,
   RotateSourceSecretInput,
+  SetSourcePausedInput,
   Source,
   SourceListApiResponse,
   SourceResource,
@@ -109,6 +110,43 @@ export const updateSource = async (
     "PATCH",
     input,
   );
+
+// Unlike `updateSource`, a rejection is thrown rather than logged and turned
+// into null, so `sources pause`/`resume` can report it as a single error (one
+// JSON object under `--json`).
+export const setSourcePaused = async (
+  uuid: string,
+  input: SetSourcePausedInput,
+): Promise<Source | null> =>
+  sendSourceWrite<SourceResource>(
+    `/api/sources/${encodeURIComponent(uuid)}`,
+    "PATCH",
+    input,
+  );
+
+// Best-effort and silent: it only words the `pause`/`resume` result, so a token
+// without `sources:read` must still be able to make the change. Every failure,
+// a timeout included, is null (unknown), and it gives up quickly so the write
+// isn't held back. Reads the list without `unwrapResourceCollection`, which
+// would log an unrelated malformed source.
+export const fetchSourcePaused = async (
+  uuid: string,
+): Promise<boolean | null> => {
+  try {
+    const body = (await authedRequest(
+      "/api/sources",
+      {},
+      { optionalRead: true },
+    )) as SourceListApiResponse;
+    const resource = body.data?.find(
+      (candidate) => candidate?.attributes?.uuid === uuid.toLowerCase(),
+    );
+
+    return resource ? resource.attributes.paused === true : null;
+  } catch {
+    return null;
+  }
+};
 
 // Rotation reveals the freshly-generated signing secret exactly once, so its
 // response carries `providerSecret` like `createSource` does — hence the
