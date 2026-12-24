@@ -26,6 +26,29 @@ import {
 
 const JSON_API_CONTENT_TYPE = "application/vnd.api+json";
 
+// Sends one JSON:API `sources` write and unwraps the resource attributes,
+// letting any failure throw.
+const sendSourceWrite = async <TResource extends { attributes: unknown }>(
+  path: string,
+  method: "POST" | "PATCH",
+  attributes: object,
+): Promise<TResource["attributes"] | null> => {
+  const body = (await authedRequest(path, {
+    method,
+    headers: {
+      "Content-Type": JSON_API_CONTENT_TYPE,
+    },
+    body: JSON.stringify({
+      data: {
+        type: "sources",
+        attributes,
+      },
+    }),
+  })) as ApiResponse<TResource | null>;
+
+  return unwrapResourceAttributes(body);
+};
+
 // The shared write seam for source POST/PATCH endpoints: they all send the same
 // JSON:API `{ data: { type: 'sources', attributes } }` envelope and unwrap the
 // resource attributes off the response, falling back to null (and logging) on
@@ -46,20 +69,7 @@ const writeSourceRequest = async <
   attributes: TInput,
 ): Promise<TResource["attributes"] | null> => {
   try {
-    const body = (await authedRequest(path, {
-      method,
-      headers: {
-        "Content-Type": JSON_API_CONTENT_TYPE,
-      },
-      body: JSON.stringify({
-        data: {
-          type: "sources",
-          attributes,
-        },
-      }),
-    })) as ApiResponse<TResource | null>;
-
-    return unwrapResourceAttributes(body);
+    return await sendSourceWrite<TResource>(path, method, attributes);
   } catch (error) {
     logApiFailure(context, error);
 
@@ -173,22 +183,9 @@ export const deleteSource = async (
 export const updateAllowedSenders = async (
   uuid: string,
   input: UpdateAllowedSendersInput,
-): Promise<Source | null> => {
-  const body = (await authedRequest(
+) =>
+  sendSourceWrite<SourceResource>(
     `/api/sources/${encodeURIComponent(uuid)}`,
-    {
-      method: "PATCH",
-      headers: {
-        "Content-Type": JSON_API_CONTENT_TYPE,
-      },
-      body: JSON.stringify({
-        data: {
-          type: "sources",
-          attributes: input,
-        },
-      }),
-    },
-  )) as ApiResponse<SourceResource | null>;
-
-  return unwrapResourceAttributes(body);
-};
+    "PATCH",
+    input,
+  );

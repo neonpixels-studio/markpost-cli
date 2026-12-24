@@ -801,6 +801,31 @@ describe("runSourcesCommand", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("reports a rejection through the --json failure contract", async () => {
+      const { updateAllowedSenders } = await import("#src/libs/sources.js");
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      vi.mocked(updateAllowedSenders).mockRejectedValue(
+        new ApiRequestError("Invalid Attribute: Bad sender", 422),
+      );
+      const { runSourcesCommand } = await import("#src/commands/sources.js");
+
+      await runSourcesCommand([
+        "set-allowed-senders",
+        "def-456",
+        "nope",
+        "--json",
+      ]);
+
+      expect(console.log).not.toHaveBeenCalled();
+      expect(
+        JSON.parse(vi.mocked(console.error).mock.calls[0][0] as string),
+      ).toEqual({
+        error: "fetch_failed",
+        message: expect.stringContaining("Bad sender"),
+      });
+      expect(process.exitCode).toBe(1);
+    });
+
     it.each([
       [["set-allowed-senders"], "at least one sender"],
       [["set-allowed-senders", "def-456"], "clear-allowed-senders <uuid>"],

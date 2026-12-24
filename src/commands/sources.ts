@@ -27,6 +27,7 @@ import {
 } from "#src/libs/usage.js";
 import { hasJsonFlag, printJson } from "#src/libs/output.js";
 import {
+  EMAIL_SOURCE_TYPE,
   FIELD_MAPPING_KEYS,
   FieldMappingConfig,
   FieldMappingKey,
@@ -608,7 +609,7 @@ const printDroppedMail = (source: Source): void => {
 
 // Only email sources have a sender list.
 const printSenderFiltering = (source: Source): void => {
-  if (source.type !== "email") {
+  if (source.type !== EMAIL_SOURCE_TYPE) {
     return;
   }
 
