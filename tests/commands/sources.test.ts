@@ -2911,6 +2911,17 @@ describe("runSourcesCommand", () => {
       expect(process.exitCode).toBeUndefined();
     });
 
+    it("reports the new state when the earlier state is unknown", async () => {
+      const { runSourcesCommand } = await loadMocks(null);
+
+      await runSourcesCommand([subcommand, "abc-123"]);
+
+      expect(console.log).toHaveBeenCalledWith(
+        `Source "Webhook Source" is now ${state}.`,
+      );
+      expect(process.exitCode).toBeUndefined();
+    });
+
     it("prints the source in the list shape for --json", async () => {
       const { fetchSourcePaused, runSourcesCommand } = await loadMocks(null);
 

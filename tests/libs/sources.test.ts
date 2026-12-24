@@ -12,7 +12,11 @@ import {
   updateSource,
 } from "#src/libs/sources.js";
 import { hasSeenAuthFailure } from "#src/libs/alpha.js";
-import { ApiTimeoutError, OPTIONAL_READ_TIMEOUT_MS } from "#src/libs/api.js";
+import {
+  API_REQUEST_TIMEOUT_MS,
+  ApiTimeoutError,
+  OPTIONAL_READ_TIMEOUT_MS,
+} from "#src/libs/api.js";
 import { logErrorMessage } from "#src/libs/errors.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
 import {
@@ -466,6 +470,17 @@ describe("setSourcePaused", () => {
         }),
       }),
     );
+  });
+
+  it("rejects with ApiTimeoutError using the standard timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    mockFetchTimeout();
+
+    await expect(
+      setSourcePaused("abc-123", { paused: true }),
+    ).rejects.toBeInstanceOf(ApiTimeoutError);
+    expect(timeout).toHaveBeenCalledWith(API_REQUEST_TIMEOUT_MS);
+    timeout.mockRestore();
   });
 
   it("throws the server's rejection without logging it", async () => {
