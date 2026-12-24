@@ -5,8 +5,12 @@ import {
   describeRequestRejection,
   describeSystemicFailure,
   isSystemicApiFailure,
+  MAX_RATE_LIMIT_RETRIES_PER_FILE,
+  rateLimitWaitMs,
   rethrowIfTimeout,
 } from "#src/libs/api.js";
+import { waitUnlessInterrupted } from "#src/libs/interruptible-wait.js";
+import { SIGNAL_EXIT_CODES } from "#src/libs/sync-signals.js";
 import { readMarkdown } from "#src/libs/markdown.js";
 import { resolveMarkdownInputs } from "#src/libs/files.js";
 import { checkConfig } from "#src/libs/config.js";
@@ -18,13 +22,18 @@ import {
   STDIN_ARGUMENT,
   STDIN_LABEL,
 } from "#src/libs/stdin.js";
+import { findVaultPlacement } from "#src/libs/vault-placement.js";
+import { forgetLedgerEntriesAtPath } from "#src/libs/vault-ledger.js";
+import type { VaultPlacement } from "#src/libs/vault-placement.js";
 import type { ReadInput, ParsedNote } from "#src/libs/stdin.js";
 
 export const USAGE = `Usage: markpost push [--dry-run] <path...>
        markpost push [--dry-run] -
 
   path       One or more markdown files, directories (recursed for .md files),
-             or glob patterns to create records from
+             or glob patterns to create records from. A file inside the
+             output directory is saved as already synced; other files and stdin
+             stay pending for the next sync
   -          Read a single note from stdin (e.g. \`pbpaste | markpost push -\`).
              The title is the note's first "# " heading, else "Note <timestamp>".
              Frontmatter and tags are handled as for a file. Use it at most once
@@ -37,6 +46,8 @@ export const USAGE = `Usage: markpost push [--dry-run] <path...>
 // the one literal, mirroring sync's --dry-run.
 const DRY_RUN_FLAG = "--dry-run";
 
+const MS_PER_SECOND = 1000;
+
 // A leading `--` marks a long flag, not a path — used to reject a stray or
 // mistyped long flag before it's mistaken for a file to push. A genuine
 // dash-leading filename is still pushable after the OPTIONS_END separator below.
@@ -46,6 +57,9 @@ const FLAG_PREFIX = "--";
 // literal path, even if it starts with dashes — the standard escape hatch for a
 // file whose name would otherwise look like a flag (e.g. `push -- --notes.md`).
 const OPTIONS_END = "--";
+
+// markpost answers 409 when another record already uses the file path sent.
+const CONFLICT_STATUS_CODE = 409;
 
 // `systemicError` is set only when this file failed for a reason that will
 // recur for every other file (auth/5xx). Carrying it on the result rather than
@@ -59,10 +73,13 @@ interface PushResult {
 
 // Set only when a systemic failure stopped the run early. `unattempted` counts
 // the files never sent because of it, so the summary can report them honestly.
+// `notPushed` names every file left behind when a rate limit stopped the run.
 interface PushAbort {
   reason: string;
   filePath: string;
   unattempted: number;
+  notPushed: string[];
+  exitCode: number;
 }
 
 // Outcome of a whole batch. `abort` is null on a run that finished (even one
@@ -105,29 +122,100 @@ const warnIfTagsLineUnparseable = (
   );
 };
 
-// One thing to push: a label for output plus a loader, so files and piped
-// stdin share the same push, error and summary handling.
+const warnIfPathUnstorable = (
+  filePath: string,
+  placement: VaultPlacement | null,
+): void => {
+  if (!placement || placement.filePath !== null) {
+    return;
+  }
+
+  console.error(
+    chalk.yellow(
+      sanitizeForTerminal(
+        `Warning: markpost cannot store the path of "${filePath}" (${placement.violation}); it was saved as synced without one, so pushing it again creates another record.`,
+      ),
+    ),
+  );
+};
+
+// `sync` may have tracked this file for a record since deleted on the server;
+// `records deletions` must not prune it now that a new record owns it.
+const releaseFromLedger = (placement: VaultPlacement | null): void => {
+  if (!placement?.filePath) {
+    return;
+  }
+
+  try {
+    forgetLedgerEntriesAtPath(placement.filePath);
+  } catch (error) {
+    console.error(
+      chalk.yellow(
+        sanitizeForTerminal(
+          `Warning: could not update the written-files ledger for "${placement.filePath}"; \`records deletions --apply\` may still remove it: ${toMessage(error)}`,
+        ),
+      ),
+    );
+  }
+};
+
+// A timeout, a 5xx or a lost response can follow a create the server saved; only
+// a 4xx proves there is no new record.
+const mayHaveCreatedRecord = (error: unknown): boolean =>
+  !(error instanceof ApiRequestError) || error.isServerError;
+
+const isPathConflict = (
+  error: unknown,
+  placement: VaultPlacement | null,
+): boolean =>
+  Boolean(placement?.filePath) &&
+  error instanceof ApiRequestError &&
+  error.statusCode === CONFLICT_STATUS_CODE;
+
+const describePushFailure = (
+  filePath: string,
+  error: unknown,
+  placement: VaultPlacement | null,
+): string => {
+  if (isPathConflict(error, placement)) {
+    return `Not pushed "${filePath}": already pushed or synced, since a record uses the vault path "${placement?.filePath}" (letter case is ignored). No second record was created and nothing was updated. If this note was never pushed or synced, another record holds that path: rename the file and push again.`;
+  }
+
+  return `Failed to push "${filePath}": ${describeRequestRejection(error)}`;
+};
+
+// One thing to push: a label for output plus loaders, so files and piped
+// stdin share the same push, error and summary handling. `locate` finds a note
+// that is already in the vault; stdin never is.
 interface PushTarget {
   filePath: string;
   load: () => ParsedNote;
+  locate: () => VaultPlacement | null;
 }
 
 const fileTarget = (filePath: string): PushTarget => ({
   filePath,
   load: () => readMarkdown(filePath),
+  locate: () => findVaultPlacement(filePath),
 });
 
 const pushFile = async ({
   filePath,
   load,
+  locate,
 }: PushTarget): Promise<PushResult> => {
+  let placement: VaultPlacement | null = null;
+
   try {
     const { title, content, tags, tagsLineUnparseable } = load();
     warnIfTagsLineUnparseable(filePath, tagsLineUnparseable);
 
-    const record = await createRecord(title, content, tags);
+    placement = locate();
+
+    const record = await createRecord(title, content, tags, placement);
 
     if (!record) {
+      releaseFromLedger(placement);
       console.error(
         chalk.redBright(sanitizeForTerminal(`Failed to push "${filePath}".`)),
       );
@@ -143,8 +231,14 @@ const pushFile = async ({
         sanitizeForTerminal(`Pushed "${record.title}" (${record.uuid})`),
       ),
     );
+    releaseFromLedger(placement);
+    warnIfPathUnstorable(filePath, placement);
     return { filePath, pushed: true };
   } catch (error) {
+    if (mayHaveCreatedRecord(error)) {
+      releaseFromLedger(placement);
+    }
+
     // A timeout must abort the whole batch, not be logged per-file and
     // retried on the next one: 50 stalled files would otherwise burn
     // 50 × the timeout before reporting. `runPushCommand`'s catch reports it
@@ -160,35 +254,133 @@ const pushFile = async ({
 
     console.error(
       chalk.redBright(
-        sanitizeForTerminal(
-          `Failed to push "${filePath}": ${describeRequestRejection(error)}`,
-        ),
+        sanitizeForTerminal(describePushFailure(filePath, error, placement)),
       ),
     );
     return { filePath, pushed: false };
   }
 };
 
+// `interruptedBy` is set when a signal cut a rate-limit wait short.
+interface PushAttempt extends PushResult {
+  interruptedBy?: NodeJS.Signals;
+}
+
+const announceRateLimitWait = (
+  filePath: string,
+  waitMs: number,
+  retry: number,
+): void => {
+  const seconds = Math.ceil(waitMs / MS_PER_SECOND);
+
+  // stderr, so stdout stays the list of what was pushed.
+  console.error(
+    chalk.yellow(
+      sanitizeForTerminal(
+        `Rate limited on "${filePath}". Waiting ${seconds}s before retry ${retry} of ${MAX_RATE_LIMIT_RETRIES_PER_FILE} (Ctrl-C to stop).`,
+      ),
+    ),
+  );
+};
+
+// Retries send the note as it was first read, whatever happens to the file
+// during a wait, and do not repeat the warning about its tags.
+const readingOnce = (target: PushTarget): PushTarget => {
+  let firstRead: ParsedNote | undefined;
+
+  return {
+    ...target,
+    load: () => {
+      if (firstRead) {
+        return { ...firstRead, tagsLineUnparseable: false };
+      }
+
+      firstRead = target.load();
+      return firstRead;
+    },
+  };
+};
+
+// A 429 is refused before markpost creates anything, so sending the same file
+// again cannot duplicate it. Every other outcome is returned as it is.
+const pushWithRateLimitRetry = async (
+  target: PushTarget,
+  retry = 1,
+): Promise<PushAttempt> => {
+  const result = await pushFile(target);
+  const { systemicError } = result;
+
+  if (
+    !systemicError?.isRateLimited ||
+    retry > MAX_RATE_LIMIT_RETRIES_PER_FILE
+  ) {
+    return result;
+  }
+
+  const waitMs = rateLimitWaitMs(systemicError);
+  announceRateLimitWait(target.filePath, waitMs, retry);
+  const interruptedBy = await waitUnlessInterrupted(waitMs);
+
+  if (interruptedBy) {
+    return { ...result, interruptedBy };
+  }
+
+  return pushWithRateLimitRetry(target, retry + 1);
+};
+
+const buildAbort = (
+  { filePath, interruptedBy }: PushAttempt,
+  systemicError: ApiRequestError,
+  results: PushResult[],
+  unattempted: PushTarget[],
+): PushAbort => {
+  const leftBehind = [
+    ...results.filter((result) => !result.pushed),
+    ...unattempted,
+  ];
+  const abort: PushAbort = {
+    reason: describeSystemicFailure(systemicError),
+    filePath,
+    unattempted: unattempted.length,
+    notPushed: systemicError.isRateLimited
+      ? leftBehind.map((entry) => entry.filePath)
+      : [],
+    exitCode: 1,
+  };
+
+  if (!interruptedBy) {
+    return abort;
+  }
+
+  return {
+    ...abort,
+    reason: `Interrupted by ${interruptedBy} while rate limited`,
+    exitCode: SIGNAL_EXIT_CODES[interruptedBy] ?? abort.exitCode,
+  };
+};
+
 // Push each file in turn rather than in parallel: a bulk import can be large
 // and sequential requests keep the output ordered and the server unhammered.
 // A systemic failure stops the run immediately — the remaining files would all
 // hit the same wall, so firing those requests only wastes time and hammers a
-// server that's already failing (or rejecting an expired token).
+// server that's already failing (or rejecting an expired token). A rate limit
+// does that only once its retries are spent.
 const pushFiles = async (targets: PushTarget[]): Promise<PushRun> => {
   const results: PushResult[] = [];
   const total = targets.length;
 
   for (const [index, target] of targets.entries()) {
-    const { filePath } = target;
-    const result = await pushFile(target);
+    const result = await pushWithRateLimitRetry(readingOnce(target));
     results.push(result);
 
     if (result.systemicError) {
-      const abort: PushAbort = {
-        reason: describeSystemicFailure(result.systemicError),
-        filePath,
-        unattempted: total - (index + 1),
-      };
+      const unattempted = targets.slice(index + 1);
+      const abort = buildAbort(
+        result,
+        result.systemicError,
+        results,
+        unattempted,
+      );
       return { results, abort, total };
     }
   }
@@ -240,6 +432,17 @@ const reportPushDryRun = (
   process.exitCode = 1;
 };
 
+const reportNotPushed = (filePaths: string[]): void => {
+  if (filePaths.length === 0) {
+    return;
+  }
+
+  console.error(chalk.redBright(`Not pushed (${filePaths.length} file(s)):`));
+  filePaths.forEach((filePath) => {
+    console.error(chalk.redBright(sanitizeForTerminal(`  -> ${filePath}`)));
+  });
+};
+
 const reportSummary = (run: PushRun, unresolvedCount: number): void => {
   const { results, abort, total } = run;
   const succeeded = results.filter((result) => result.pushed).length;
@@ -251,13 +454,14 @@ const reportSummary = (run: PushRun, unresolvedCount: number): void => {
     // abort.filePath and abort.reason (a server-classified failure) are both
     // untrusted, so sanitize the composed line like the per-file output above.
     console.error(chalk.redBright(sanitizeForTerminal(abortLine(abort))));
+    reportNotPushed(abort.notPushed);
   }
 
   // `abort` always leaves a `pushed: false` result behind, so `failed` already
   // covers it; it's named here too to make the abort-forces-failure intent
   // explicit rather than incidental.
   if (failed > 0 || unresolvedCount > 0 || abort) {
-    process.exitCode = 1;
+    process.exitCode = abort?.exitCode ?? 1;
   }
 };
 
@@ -313,7 +517,9 @@ const pushStdin = async (
     return;
   }
 
-  const run = await pushFiles([{ filePath: STDIN_LABEL, load: () => note }]);
+  const run = await pushFiles([
+    { filePath: STDIN_LABEL, load: () => note, locate: () => null },
+  ]);
   reportSummary(run, 0);
 };
 

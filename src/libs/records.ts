@@ -421,24 +421,54 @@ type CreateRecordAttributes = {
   title: string;
   content: string;
   tags?: string[];
+  status?: string;
+  syncedAt?: string;
+  filePath?: string;
+};
+
+// A note that is already a file in the vault: created as synced so the next
+// sync neither writes it again nor deletes it. `filePath` is null when markpost
+// cannot store the note's path.
+export type SyncedFile = {
+  filePath: string | null;
+};
+
+// Unlike PATCH, which stamps `syncedAt` itself and rejects a client value,
+// markpost's POST stores what is sent and never fills it in.
+const buildSyncedAttributes = ({ filePath }: SyncedFile) => {
+  const synced = { status: SYNCED_STATUS, syncedAt: new Date().toISOString() };
+
+  if (filePath === null) {
+    return synced;
+  }
+
+  return { ...synced, filePath };
 };
 
 const buildCreateRecordAttributes = (
   title: string,
   content: string,
   tags: string[],
+  syncedFile: SyncedFile | null,
 ): CreateRecordAttributes => {
-  if (tags.length === 0) {
-    return { title, content };
+  const attributes: CreateRecordAttributes = { title, content };
+
+  if (tags.length > 0) {
+    attributes.tags = tags;
   }
 
-  return { title, content, tags };
+  if (!syncedFile) {
+    return attributes;
+  }
+
+  return { ...attributes, ...buildSyncedAttributes(syncedFile) };
 };
 
 export const createRecord = async (
   title: string,
   content: string,
   tags: string[] = [],
+  syncedFile: SyncedFile | null = null,
 ): Promise<Record | null> => {
   try {
     const body = (await authedRequest("/api/records", {
@@ -449,7 +479,12 @@ export const createRecord = async (
       body: JSON.stringify({
         data: {
           type: "records",
-          attributes: buildCreateRecordAttributes(title, content, tags),
+          attributes: buildCreateRecordAttributes(
+            title,
+            content,
+            tags,
+            syncedFile,
+          ),
         },
       }),
     })) as RecordApiResponse;

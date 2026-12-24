@@ -21,6 +21,7 @@ import {
   SourceTestInput,
   SourceTestResource,
   SourceTestResult,
+  UpdateAllowedSendersInput,
   UpdateSourceInput,
 } from "#src/types/sources.types.js";
 
@@ -214,3 +215,15 @@ export const deleteSource = async (
     return null;
   }
 };
+
+// Unlike the writes above, failures throw, so the command can show the server's
+// own reason (a rejected entry, or a source that isn't an email source).
+export const updateAllowedSenders = async (
+  uuid: string,
+  input: UpdateAllowedSendersInput,
+): Promise<Source | null> =>
+  sendSourceWrite<SourceResource>(
+    `/api/sources/${encodeURIComponent(uuid)}`,
+    "PATCH",
+    input,
+  );

@@ -9,6 +9,7 @@ import {
   rotateSourceSecret,
   setSourcePaused,
   testSource,
+  updateAllowedSenders,
   updateSource,
 } from "#src/libs/sources.js";
 import { hasSeenAuthFailure } from "#src/libs/alpha.js";
@@ -68,6 +69,9 @@ const mockSource: Source = {
   lastHitAt: null,
   recordCount: 0,
   paused: false,
+  allowedSenders: [],
+  droppedCount: 0,
+  lastDroppedAt: null,
 };
 
 const mockMeta: ApiDeleteMeta = { deleted: 1 };
@@ -897,5 +901,45 @@ describe("testSource", () => {
   it("returns null on network failure", async () => {
     global.fetch = vi.fn().mockRejectedValue(new Error("Network error"));
     expect(await testSource("abc-123")).toBeNull();
+  });
+});
+
+describe("updateAllowedSenders", () => {
+  it("PATCHes the list in the JSON:API envelope and returns the source", async () => {
+    const updated = { ...mockSource, allowedSenders: ["@example.com"] };
+    mockFetch({ data: { type: "sources", attributes: updated } });
+
+    const result = await updateAllowedSenders("abc 123", {
+      allowedSenders: ["@example.com"],
+    });
+
+    expect(result).toEqual(updated);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://example.com/api/sources/abc%20123",
+      expect.objectContaining({
+        method: "PATCH",
+        body: JSON.stringify({
+          data: {
+            type: "sources",
+            attributes: { allowedSenders: ["@example.com"] },
+          },
+        }),
+      }),
+    );
+  });
+
+  it("throws the server's detail when the request is rejected", async () => {
+    mockFetch(
+      {
+        data: {
+          errors: [{ title: "Invalid Attribute", detail: "Bad sender" }],
+        },
+      },
+      false,
+    );
+
+    await expect(
+      updateAllowedSenders("abc-123", { allowedSenders: ["nope"] }),
+    ).rejects.toThrow("Invalid Attribute: Bad sender");
   });
 });

@@ -52,7 +52,7 @@ export const isRotatableProvider = (
   provider !== null &&
   (ROTATABLE_PROVIDERS as readonly string[]).includes(provider);
 
-const EMAIL_SOURCE_TYPE: SourceType = "email";
+export const EMAIL_SOURCE_TYPE: SourceType = "email";
 
 // Mirrors markpost's isSourceEndpointRotatable (shared/utils/sourceTypes.ts):
 // email-in addresses are a mailbox handed to senders, not a URL credential, so
@@ -77,6 +77,12 @@ export type Source = {
   // Paused sources stop ingesting; mirrors markpost's sourceSerializer
   // `paused` attribute (server/utils/response.ts).
   paused: boolean;
+  // Senders an email source accepts mail from: full addresses or `@domain`
+  // entries. Empty accepts every sender.
+  allowedSenders: string[];
+  // How many messages that list turned away, and when the last one was.
+  droppedCount: number;
+  lastDroppedAt: string | null;
 };
 
 // Only markpost's create response reveals the one-time generated signing
@@ -141,6 +147,13 @@ export type UpdateSourceInput = {
 // `sources resume`.
 export type SetSourcePausedInput = {
   paused: boolean;
+};
+
+// Mirrors the `allowedSenders` attribute of markpost's PATCH
+// /api/sources/[uuid], which replaces the whole list (email sources only; an
+// empty list clears it). The server validates and normalizes the entries.
+export type UpdateAllowedSendersInput = {
+  allowedSenders: string[];
 };
 
 // Mirrors markpost's POST /api/sources/[uuid]/rotate-secret payload. Only a
@@ -211,6 +224,8 @@ export type SourceTestResult = {
   payload: Record<string, unknown>;
   signatureCheck: SourceTestSignatureCheck;
   fieldMapping: SourceTestFieldMapping;
+  // Set when the source is paused: real deliveries to it are rejected.
+  warning?: string | null;
 };
 
 // The test endpoint returns its own resource type (`sourceTestEvents`), not a

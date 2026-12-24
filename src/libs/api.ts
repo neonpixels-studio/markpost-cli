@@ -222,11 +222,18 @@ const SERVER_ERROR_MIN_STATUS = 500;
 // request in a batch. `assertApiSuccess` throws this on any non-success.
 export class ApiRequestError extends Error {
   readonly statusCode: number;
+  // The response's `Retry-After`, or null when it was missing or unreadable.
+  readonly retryAfterMs: number | null;
 
-  constructor(message: string, statusCode: number) {
+  constructor(
+    message: string,
+    statusCode: number,
+    retryAfterMs: number | null = null,
+  ) {
     super(message);
     this.name = "ApiRequestError";
     this.statusCode = statusCode;
+    this.retryAfterMs = retryAfterMs;
   }
 
   get isAuthFailure(): boolean {
@@ -445,6 +452,7 @@ export const assertApiSuccess = (
   throw new ApiRequestError(
     resolveErrorMessage(errors, response.status, body),
     response.status,
+    parseRetryAfterMs(response.headers?.get(RETRY_AFTER_HEADER)),
   );
 };
 
@@ -452,7 +460,7 @@ export const assertApiSuccess = (
 // sync, `records list` and `export` run unattended under autoSync, so one blip
 // shouldn't fail the whole run. Non-GET requests are never retried (a repeated
 // POST/PATCH/DELETE could apply twice, and bulk callers such as mark-synced
-// own their back-off), and a 4xx other than 429 is a real answer, not a blip.
+// and push own their back-off), and a 4xx other than 429 is a real answer, not a blip.
 export const MAX_GET_ATTEMPTS = 3;
 // Hard ceiling on any single wait, so a hostile or buggy `Retry-After` can't
 // stall an unattended sync for minutes.
@@ -521,6 +529,24 @@ const retryDelayMs = (response: Response, attempt: number): number => {
     : null;
 
   return Math.min(headerWait ?? backoff, MAX_RETRY_WAIT_MS);
+};
+
+// markpost counts authenticated requests in a fixed 60 second window, so no
+// wait for a 429 needs to be longer, and it is the safe guess without a header.
+export const RATE_LIMIT_WINDOW_MS = 60_000;
+// Stops a `Retry-After: 0` from spending every retry at once.
+export const MIN_RATE_LIMIT_WAIT_MS = 1000;
+export const MAX_RATE_LIMIT_RETRIES_PER_FILE = 3;
+
+// How long a bulk write waits out a 429. It is separate from the GET retry
+// above, whose shorter cap would give up before the window resets.
+export const rateLimitWaitMs = ({ retryAfterMs }: ApiRequestError): number => {
+  const requested = retryAfterMs ?? RATE_LIMIT_WINDOW_MS;
+
+  return Math.min(
+    Math.max(requested, MIN_RATE_LIMIT_WAIT_MS),
+    RATE_LIMIT_WINDOW_MS,
+  );
 };
 
 // The result of an authed request when a caller needs more than the parsed

@@ -63,6 +63,18 @@ export const removeLedgerEntries = (uuids: string[]): void => {
   openLedger().set("entries", remaining);
 };
 
+// Drops whatever earlier records tracked at this path, ignoring case. Used when a
+// new record takes the file over, so an older record's deletion cannot prune it.
+// Entries from any vault root go: keeping a file is the safe direction.
+export const forgetLedgerEntriesAtPath = (path: string): void => {
+  const takenOver = path.toLowerCase();
+  const uuids = Object.entries(getLedgerEntries())
+    .filter(([, entry]) => entry.path.toLowerCase() === takenOver)
+    .map(([uuid]) => uuid);
+
+  removeLedgerEntries(uuids);
+};
+
 export const getLastDeletionSync = (): string | undefined => {
   return openLedger().get("lastDeletionSync");
 };
