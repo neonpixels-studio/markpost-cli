@@ -1,9 +1,30 @@
-# Mirrors the `ci` job in .github/workflows/ci.yml. Keep the two in sync.
+# Runs the same checks as the `ci` job in .github/workflows/ci.yml. Keep the two in sync.
+# Needs the `lint`, `typecheck`, and `test:ci` npm scripts. `lint:ci` is used
+# instead of `lint` when the repository has it and origin/$BASE_BRANCH (default
+# main) exists.
 set -e
 
 # np-sync:begin repo-specific
 # np-sync:end repo-specific
 
-npm run lint
+BASE_BRANCH="${BASE_BRANCH:-main}"
+export BASE_BRANCH
+
+has_lint_ci_script() {
+  node -e 'process.exit(require("./package.json").scripts?.["lint:ci"] ? 0 : 1)'
+}
+
+has_base_branch_ref() {
+  git rev-parse --verify --quiet "refs/remotes/origin/${BASE_BRANCH}^{commit}" >/dev/null
+}
+
+lint_script="lint"
+if has_lint_ci_script && has_base_branch_ref; then
+  lint_script="lint:ci"
+elif has_lint_ci_script; then
+  echo "origin/${BASE_BRANCH} not found - falling back to full lint instead of lint:ci." >&2
+fi
+
+npm run "$lint_script"
 npm run typecheck
 npm run test:ci
