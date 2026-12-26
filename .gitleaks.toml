@@ -17,20 +17,56 @@ keywords = ["sk_live_", "sk_test_"]
 [[rules]]
 id = "postgres-connection-string-with-credentials"
 description = "Postgres connection string containing user:password credentials"
-regex = '''postgres(?:ql)?:\/\/[^\s:@\/]+:[^\s:@\/]+@[^\s\/]+'''
+# The password is the secret, so a placeholder user or host cannot hide a real password.
+regex = '''postgres(?:ql)?:\/\/[^\s:@\/]+:([^\s:@\/]+)@[^\s\/,;"'`]+'''
+secretGroup = 1
 keywords = ["postgres://", "postgresql://"]
 
 # np-sync:begin extra-rules
 # np-sync:end extra-rules
 
 [[allowlists]]
-description = "Allow documented placeholders and test fixtures"
-# Example and sample env files hold documented placeholders, and fixture
-# directories hold synthetic secrets. Test source files are still scanned.
+description = "Allow placeholder values in example and sample files"
+# Example and sample files are still scanned. A finding in one is allowed only
+# when the file path matches AND the secret itself looks like a placeholder, so
+# a working key pasted into `.env.sample` is still reported.
+# gitleaks 8.30.1 ignores `regexes` in an entry that has `paths` but no
+# `targetRules`, and allows the whole path, so the rules are listed here.
+# Every other rule still scans these files with no exemption.
+targetRules = [
+  "clerk-secret-key",
+  "stripe-access-token",
+  "postgres-connection-string-with-credentials",
+  "generic-api-key",
+]
+condition = "AND"
+regexTarget = "secret"
 paths = [
   '''(^|/)\.env\.(example|sample)$''',
   '''\.example$''',
-  '''(^|/)(fixtures?|__fixtures__|test-fixtures?)/''',
+]
+regexes = [
+  # Angle-bracket, brace, and shell-variable placeholders: <your-key>, {{KEY}}, ${KEY}.
+  # Anchored, so a real value that merely contains one is still reported.
+  '''^<[^<>\s]*>$''',
+  '''^\{\{\s*[A-Za-z_][A-Za-z0-9_.]*\s*\}\}$''',
+  '''^\$\{[A-Za-z_][A-Za-z0-9_]*\}$''',
+  # Words that mark a value as made up. They may sit anywhere in the secret.
+  '''(?i)(your|example|changeme|placeholder|dummy|fake|redacted)''',
+  # A run of filler characters, such as sk_test_xxxxxxxxxxxx.
+  '''(?i)x{4,}''',
+  # A secret that is only one of these words, as in test:test@localhost or
+  # postgres:postgres@localhost. Inside a longer value it proves nothing:
+  # sk_test_ is part of every real test key.
+  '''(?i)^(test|password|postgres)$''',
+]
+
+[[allowlists]]
+description = "Allow synthetic secrets in test fixture directories"
+# Only fixture directories under a test root are exempt. A directory named
+# `fixtures` anywhere else is scanned like any other.
+paths = [
+  '''(^|/)(test|tests|__tests__|e2e|spec|\.vitepress/tests)/(.*/)?(fixtures?|__fixtures__|test-fixtures?)/''',
 ]
 
 # Add whole `[[allowlists]]` entries for this repository here. Each entry can

@@ -46,6 +46,13 @@ updates:
     schedule:
       interval: weekly
     groups:
+      # Listed first on purpose: Dependabot assigns a dependency to the first
+      # group that matches it. Each reusable workflow from the shared packages
+      # repository is its own dependency, and the READMEs ask you to keep every
+      # reference on one commit SHA, so they move together in one PR.
+      shared-workflows:
+        patterns:
+          - "neonpixels-studio/packages/*"
       # Keep the SHA-pinned workflow actions current in a single PR.
       actions:
         update-types:
