@@ -3496,6 +3496,7 @@ describe("index", () => {
       snapshots.push(new Map(writtenState));
       writtenState?.set(record.uuid, {
         path: filePath,
+        outputDirectory: "/mock/output",
         contentHash: "hash",
         identity: { deviceId: 1n, inode: 1n },
       });
@@ -4064,6 +4065,7 @@ describe("index", () => {
       const filePath = `/mock/output/${record.uuid}.md`;
       state?.set(record.uuid, {
         path: filePath,
+        outputDirectory: "/mock/output",
         contentHash: "hash",
         identity: { deviceId: 1n, inode: 1n },
       });
@@ -4192,6 +4194,7 @@ describe("index", () => {
         const filePath = `/mock/output/${record.uuid}.md`;
         state?.set(record.uuid, {
           path: filePath,
+          outputDirectory: "/mock/output",
           contentHash: "hash",
           identity: { deviceId: 1n, inode: 1n },
         });
