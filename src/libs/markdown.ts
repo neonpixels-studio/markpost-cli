@@ -461,9 +461,10 @@ const isStillInsideVault = (vault: string, filePath: string): boolean => {
 // writes nothing for suffix/skip, so settling the record against a non-file
 // would strand it with no local content, and lstat rejects a symlink rather than
 // following it out of the vault); the file was written under a different output
-// directory, or a parent folder now leads outside the vault (a mid-run outputDirectory change must not send the record back to
-// the old vault — same reason seenSlugs is keyed by resolved path); or the file
-// at the path is no longer the one we wrote (a *different* regular file was
+// directory (a mid-run outputDirectory change must not send the record back to
+// the old vault — same reason seenSlugs is keyed by resolved path), or a parent
+// folder now leads outside the vault; or the file at the path is no longer the
+// one we wrote (a *different* regular file was
 // dropped there between passes — its device/inode no longer matches, so
 // settling/deleting the record would lose it with no local copy: the data-loss
 // edge under autoDelete this closes, issue #124). evictStalePathOwners keeps

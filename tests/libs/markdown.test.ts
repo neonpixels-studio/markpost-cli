@@ -182,6 +182,7 @@ describe("writeMarkdown", () => {
     // file's on-disk bytes, and clearAllMocks alone would leave that return
     // value in place for later tests.
     vi.mocked(readFileSync).mockReset();
+    vi.mocked(realpathSync).mockImplementation((path) => String(path));
     vi.mocked(slugify).mockImplementation(actualSlugify);
     vi.mocked(config.get).mockReturnValue(undefined);
   });
@@ -1141,7 +1142,6 @@ describe("writeMarkdown", () => {
       expect(writePass).toThrow(FilePathViolationError);
       expect(rmSync).not.toHaveBeenCalled();
       expect(writeFileSync).not.toHaveBeenCalled();
-      vi.mocked(realpathSync).mockImplementation((path) => String(path));
     });
 
     it("does not rewrite a suffix-strategy file on reuse, so a vault edit between passes survives", () => {
