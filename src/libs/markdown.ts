@@ -7,7 +7,14 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
-import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
+import {
+  basename,
+  dirname,
+  extname,
+  isAbsolute,
+  relative,
+  resolve,
+} from "node:path";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import slugify from "@sindresorhus/slugify";
@@ -22,7 +29,6 @@ import {
   FilePathViolationError,
   filePathViolation,
   isLegacyLocalFilePath,
-  isOutside,
   resolveWithinVault,
   toSlashRelativePath,
 } from "#src/libs/filePathSafety.js";
@@ -87,6 +93,8 @@ export type FileIdentity = {
 // spawn a suffixed duplicate next pass).
 export type WrittenRecordState = {
   path: string;
+  // The resolved output directory the file was written under.
+  outputDirectory: string;
   contentHash: string;
   identity?: FileIdentity;
 };
@@ -424,6 +432,22 @@ const evictStalePathOwners = (
   });
 };
 
+// The same symlink containment a fresh write gets, so a subfolder swapped for a
+// link out of the vault is never rewritten through; the fresh write that follows
+// reports the refusal.
+const isStillInsideVault = (vault: string, filePath: string): boolean => {
+  try {
+    resolveWithinVault(vault, relative(resolve(vault), filePath));
+    return true;
+  } catch (error) {
+    if (error instanceof FilePathViolationError) {
+      return false;
+    }
+
+    throw error;
+  }
+};
+
 // A record whose server-side settle (mark-synced or delete) failed on a prior
 // pass is re-fetched as still-pending next pass. `writtenState` maps each such
 // uuid to the file already written for it this process, so the record reuses its
@@ -436,8 +460,8 @@ const evictStalePathOwners = (
 // regular file (moved/deleted, or replaced by a directory or symlink — reuse
 // writes nothing for suffix/skip, so settling the record against a non-file
 // would strand it with no local content, and lstat rejects a symlink rather than
-// following it out of the vault); the file no longer lives inside the current
-// output directory, at any depth (a mid-run outputDirectory change must not send the record back to
+// following it out of the vault); the file was written under a different output
+// directory, or a parent folder now leads outside the vault (a mid-run outputDirectory change must not send the record back to
 // the old vault — same reason seenSlugs is keyed by resolved path); or the file
 // at the path is no longer the one we wrote (a *different* regular file was
 // dropped there between passes — its device/inode no longer matches, so
@@ -447,7 +471,7 @@ const evictStalePathOwners = (
 // record's file. Keyed by uuid, so a record whose title changed server-side
 // between passes keeps its original filename (its existing file is reused rather
 // than orphaned under a new slug). The directory guard is a pure string compare,
-// so it runs before the filesystem stat to skip a stat on a path already known
+// so it runs before the filesystem checks to skip a stat on a path already known
 // out of scope. A stat error other than "missing" (EACCES, ENOTDIR) is treated as
 // "not reusable" rather than thrown, so a best-effort lookup can never fail an
 // otherwise-writable record.
@@ -466,7 +490,11 @@ const resolveReusableWrittenState = (
     return null;
   }
 
-  if (isOutside(resolve(outputDirectory), resolve(existingState.path))) {
+  if (existingState.outputDirectory !== resolve(outputDirectory)) {
+    return null;
+  }
+
+  if (!isStillInsideVault(outputDirectory, existingState.path)) {
     return null;
   }
 
@@ -656,9 +684,11 @@ const rememberWrittenState = (
   recordUuid: string,
   writtenPath: string,
   content: string,
+  outputDirectory: string,
 ): void => {
   writtenState.set(recordUuid, {
     path: writtenPath,
+    outputDirectory: resolve(outputDirectory),
     contentHash: hashContent(content),
     identity: readRegularFileIdentity(writtenPath) ?? undefined,
   });
@@ -687,7 +717,13 @@ const reuseWrittenFile = (
 ): string => {
   if (shouldRewriteReusedFile(reusableState, content, conflictStrategy)) {
     writeReplacingExisting(reusableState.path, content);
-    rememberWrittenState(writtenState, recordUuid, reusableState.path, content);
+    rememberWrittenState(
+      writtenState,
+      recordUuid,
+      reusableState.path,
+      content,
+      reusableState.outputDirectory,
+    );
 
     return reusableState.path;
   }
@@ -826,7 +862,13 @@ export const writeMarkdown = (
   // drops the entry once the record settles server-side.
   if (writtenPath !== null && record.uuid) {
     evictStalePathOwners(writtenState, writtenPath, record.uuid);
-    rememberWrittenState(writtenState, record.uuid, writtenPath, content);
+    rememberWrittenState(
+      writtenState,
+      record.uuid,
+      writtenPath,
+      content,
+      outputDirectory,
+    );
   }
 
   return writtenPath;

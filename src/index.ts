@@ -163,7 +163,7 @@ function resolvePassSettings(result: SettingsReadResult): ResolvedSyncSettings {
 
 function reportSettingsReadFailure(syncContinues: boolean): void {
   const nextStep = syncContinues
-    ? "this pass. Syncing continues: the next pass reads settings again."
+    ? "this pass. Syncing continues unless this pass hits a permanent error."
     : "this run. Re-run once settings are reachable.";
   console.log(
     chalk.yellow(
@@ -1413,8 +1413,10 @@ async function runDefaultSync({
     markStarted(summary);
 
     // Read settings up front so both write and delete honor the user's
-    // markpost preferences. A failed read (`ok: false`) still writes (suffix
-    // is the safe non-destructive default) but never auto-deletes — deleting
+    // markpost preferences. A failed read (`ok: false`) still writes (with the
+    // preferences of the last good read in this process, `overwrite` included,
+    // or the non-destructive suffix default when there was none) but never
+    // auto-deletes — deleting
     // server records is irreversible, so an unknown state must not fall
     // through to "delete". A successful read with no saved row (`settings:
     // null`) is a real account default, so it uses markpost's defaults
@@ -1593,10 +1595,10 @@ async function runDefaultSync({
     // setting is autoDelete on would have these records flipped to `synced`,
     // and the next pending-only fetch would never see them again, so the
     // deferred delete the warning above promises could never happen. Skipping
-    // the mark risks re-writing these records as fresh `-2`/`-3` files on every
-    // run until settings are readable again (bounded by the non-destructive
-    // suffix default), which we warn about explicitly below — the lesser,
-    // recoverable evil versus a permanent strand.
+    // the mark risks writing these records again on every fresh run until
+    // settings are readable (with the suffix default, as `-2`/`-3` files), which
+    // we warn about explicitly below — the lesser, recoverable evil versus a
+    // permanent strand.
     if (!settingsResult.ok) {
       console.log(
         chalk.yellow(

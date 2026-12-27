@@ -1388,6 +1388,7 @@ describe("index", () => {
     // pass; returns how many passes ran and whether another was still scheduled.
     const runPasses = async (
       reads: (SettingsReadResult | Error)[],
+      arrange: () => void = () => {},
     ): Promise<{ passes: number; stillScheduled: boolean }> => {
       const { fetchSettings } = await import("#src/libs/settings.js");
       const { fetchAllRecords } = await import("#src/libs/records.js");
@@ -1406,6 +1407,7 @@ describe("index", () => {
         partial: false,
       });
       vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      arrange();
       reads.forEach((read) => {
         if (read instanceof Error) {
           vi.mocked(fetchSettings).mockRejectedValueOnce(read);
@@ -1546,6 +1548,23 @@ describe("index", () => {
       expect(result).toEqual({ passes: 3, stillScheduled: true });
       expect(deleteRecords).toHaveBeenCalledTimes(2);
       expect(continueMessageCount()).toBe(1);
+    });
+
+    it("still ends the loop when the unreadable pass hits a permanent error", async () => {
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(fetchAllRecords).mockReset();
+
+      const result = await runPasses(
+        [mockSettings(), failedRead, mockSettings()],
+        () => {
+          vi.mocked(fetchAllRecords)
+            .mockResolvedValueOnce({ ok: true, records: [], partial: false })
+            .mockRejectedValueOnce(new ApiRequestError("Unauthorized", 401));
+        },
+      );
+
+      expect(result).toEqual({ passes: 2, stillScheduled: false });
     });
 
     it("ends the loop when a later successful read has autoSync off", async () => {
