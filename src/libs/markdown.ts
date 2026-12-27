@@ -22,6 +22,7 @@ import {
   FilePathViolationError,
   filePathViolation,
   isLegacyLocalFilePath,
+  isOutside,
   resolveWithinVault,
   toSlashRelativePath,
 } from "#src/libs/filePathSafety.js";
@@ -435,8 +436,8 @@ const evictStalePathOwners = (
 // regular file (moved/deleted, or replaced by a directory or symlink — reuse
 // writes nothing for suffix/skip, so settling the record against a non-file
 // would strand it with no local content, and lstat rejects a symlink rather than
-// following it out of the vault); the file no longer lives in the current output
-// directory (a mid-run outputDirectory change must not send the record back to
+// following it out of the vault); the file no longer lives inside the current
+// output directory, at any depth (a mid-run outputDirectory change must not send the record back to
 // the old vault — same reason seenSlugs is keyed by resolved path); or the file
 // at the path is no longer the one we wrote (a *different* regular file was
 // dropped there between passes — its device/inode no longer matches, so
@@ -465,7 +466,7 @@ const resolveReusableWrittenState = (
     return null;
   }
 
-  if (resolve(dirname(existingState.path)) !== resolve(outputDirectory)) {
+  if (isOutside(resolve(outputDirectory), resolve(existingState.path))) {
     return null;
   }
 

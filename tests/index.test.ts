@@ -65,7 +65,10 @@ vi.mock("#src/libs/markdown.js", () => ({
   // written path through so the settle/report orchestration can be asserted.
   toVaultRelativePath: vi.fn((path: string) => path),
 }));
-vi.mock("#src/libs/settings.js", () => ({ fetchSettings: vi.fn() }));
+vi.mock("#src/libs/settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#src/libs/settings.js")>()),
+  fetchSettings: vi.fn(),
+}));
 vi.mock("#src/libs/vault-root.js", () => ({
   resolveVaultRoot: vi.fn(() => "/resolved/vault"),
 }));
@@ -1374,6 +1377,213 @@ describe("index", () => {
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("Settings unreadable"),
     );
+  });
+
+  describe("a settings read failure during autoSync", () => {
+    const SYNC_CONTINUES = "Syncing continues";
+    const failedRead: SettingsReadResult = { ok: false };
+
+    // Runs the real scheduler with a captured timer, so the number of passes is
+    // whatever the sync itself asked for. `reads` supplies one settings read per
+    // pass; returns how many passes ran and whether another was still scheduled.
+    const runPasses = async (
+      reads: (SettingsReadResult | Error)[],
+    ): Promise<{ passes: number; stillScheduled: boolean }> => {
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { runSyncWithAutoSchedule } =
+        await import("#src/libs/scheduler.js");
+      const actualScheduler = await vi.importActual<
+        typeof import("#src/libs/scheduler.js")
+      >("#src/libs/scheduler.js");
+      const { default: yoctoSpinner } = await import("yocto-spinner");
+
+      vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [mockRecord],
+        partial: false,
+      });
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      reads.forEach((read) => {
+        if (read instanceof Error) {
+          vi.mocked(fetchSettings).mockRejectedValueOnce(read);
+          return;
+        }
+
+        vi.mocked(fetchSettings).mockResolvedValueOnce(read);
+      });
+
+      let passes = 0;
+      let pending: (() => void) | undefined;
+      let settled = () => {};
+      vi.mocked(runSyncWithAutoSchedule).mockImplementationOnce(
+        async (runSync) => {
+          await actualScheduler.runSyncWithAutoSchedule(
+            async () => {
+              const again = await runSync();
+              passes += 1;
+              settled();
+              return again;
+            },
+            (callback) => {
+              pending = callback;
+            },
+          );
+        },
+      );
+
+      await import("#src/index.js");
+      await vi.waitFor(() => expect(passes).toBe(1));
+
+      while (pending && passes < reads.length) {
+        const passFinished = new Promise<void>((resolve) => {
+          settled = resolve;
+        });
+        const next = pending;
+        pending = undefined;
+        next();
+        await passFinished;
+        // Let the scheduler act on the pass result before looking at `pending`.
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+
+      return { passes, stillScheduled: pending !== undefined };
+    };
+
+    const expectNothingSettled = async () => {
+      const { deleteRecords, markRecordsSynced } =
+        await import("#src/libs/records.js");
+
+      expect(deleteRecords).not.toHaveBeenCalled();
+      expect(markRecordsSynced).not.toHaveBeenCalled();
+    };
+
+    const continueMessageCount = () =>
+      vi
+        .mocked(console.log)
+        .mock.calls.filter(([message]) =>
+          String(message).includes(SYNC_CONTINUES),
+        ).length;
+
+    beforeEach(async () => {
+      const { deleteRecords, markRecordsSynced } =
+        await import("#src/libs/records.js");
+
+      vi.mocked(deleteRecords).mockResolvedValue({
+        meta: { deleted: 1 },
+        permanentlyFailed: false,
+      });
+      vi.mocked(markRecordsSynced).mockImplementation(
+        markResultAll(MARK_SYNCED),
+      );
+    });
+
+    // A loop that ends early leaves queued reads behind, which clearAllMocks
+    // keeps; drop them so they can't leak into the next test.
+    afterEach(async () => {
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      vi.mocked(fetchSettings).mockReset();
+    });
+
+    it.each([
+      ["autoDelete on", true],
+      ["autoDelete off", false],
+    ])(
+      "keeps the loop going without settling anything, then recovers (%s)",
+      async (_name, autoDelete) => {
+        const { deleteRecords, markRecordsSynced } =
+          await import("#src/libs/records.js");
+        const settle = autoDelete ? deleteRecords : markRecordsSynced;
+
+        const result = await runPasses([
+          mockSettings({ autoDelete }),
+          failedRead,
+          mockSettings({ autoDelete }),
+        ]);
+
+        expect(result).toEqual({ passes: 3, stillScheduled: true });
+        // Passes one and three settle; the failed pass does not.
+        expect(settle).toHaveBeenCalledTimes(2);
+        expect(continueMessageCount()).toBe(1);
+        expect(console.log).toHaveBeenCalledWith(
+          expect.stringContaining("Could not read settings"),
+        );
+      },
+    );
+
+    it("writes with the last confirmed preferences while settings are unreadable", async () => {
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+
+      await runPasses([
+        mockSettings({ conflictStrategy: "skip", frontmatter: false }),
+        failedRead,
+      ]);
+
+      expect(
+        vi
+          .mocked(writeMarkdown)
+          .mock.calls.map(([, strategy, , frontmatter]) => [
+            strategy,
+            frontmatter,
+          ]),
+      ).toEqual([
+        ["skip", false],
+        ["skip", false],
+      ]);
+    });
+
+    it("keeps the loop going when a later settings read times out", async () => {
+      const { deleteRecords } = await import("#src/libs/records.js");
+
+      const result = await runPasses([
+        mockSettings(),
+        new Error("Request timed out"),
+        mockSettings(),
+      ]);
+
+      expect(result).toEqual({ passes: 3, stillScheduled: true });
+      expect(deleteRecords).toHaveBeenCalledTimes(2);
+      expect(continueMessageCount()).toBe(1);
+    });
+
+    it("ends the loop when a later successful read has autoSync off", async () => {
+      const result = await runPasses([
+        mockSettings(),
+        failedRead,
+        mockSettings({ autoSync: false }),
+        mockSettings(),
+      ]);
+
+      expect(result).toEqual({ passes: 3, stillScheduled: false });
+    });
+
+    it("keeps scheduling through several failed reads in a row", async () => {
+      const { deleteRecords } = await import("#src/libs/records.js");
+
+      const result = await runPasses([
+        mockSettings(),
+        failedRead,
+        failedRead,
+        failedRead,
+      ]);
+
+      expect(result).toEqual({ passes: 4, stillScheduled: true });
+      expect(deleteRecords).toHaveBeenCalledTimes(1);
+      expect(continueMessageCount()).toBe(3);
+    });
+
+    it("starts no loop when the first read fails", async () => {
+      const result = await runPasses([failedRead, mockSettings()]);
+
+      expect(result).toEqual({ passes: 1, stillScheduled: false });
+      expect(continueMessageCount()).toBe(0);
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("Re-run once settings are reachable"),
+      );
+      await expectNothingSettled();
+    });
   });
 
   it("passes the user's conflict strategy from settings to writeMarkdown", async () => {

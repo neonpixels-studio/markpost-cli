@@ -1086,6 +1086,22 @@ describe("writeMarkdown", () => {
       );
     });
 
+    it("reuses a file written into a subfolder by the record's filePath", () => {
+      mockWriteFileSyncRejectingExistingPaths();
+      const filedRecord: Record = {
+        ...mockRecord,
+        filePath: "incoming/hello.md",
+      };
+      const writtenState = new Map<string, WrittenRecordState>();
+      const writePass = () =>
+        writeMarkdown(filedRecord, "suffix", new Map(), true, writtenState);
+
+      const paths = [writePass(), writePass(), writePass()];
+
+      const filedPath = resolve(outputDirectory, "incoming/hello.md");
+      expect(paths).toEqual([filedPath, filedPath, filedPath]);
+    });
+
     it("does not rewrite a suffix-strategy file on reuse, so a vault edit between passes survives", () => {
       // `suffix` preserves existing files, so a note edited in Obsidian between
       // a failed settle and the next pass must not be clobbered by the retry.
