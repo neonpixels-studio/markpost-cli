@@ -32,6 +32,8 @@ import {
   resolveWithinVault,
   toSlashRelativePath,
 } from "#src/libs/filePathSafety.js";
+import type { LedgerEntry } from "#src/libs/vault-ledger.js";
+import { isSameVaultRoot } from "#src/libs/vault-root.js";
 import { Record } from "#src/types/records.types.js";
 import {
   ConflictStrategy,
@@ -97,6 +99,18 @@ export type WrittenRecordState = {
   outputDirectory: string;
   contentHash: string;
   identity?: FileIdentity;
+  // Set for a record the ledger says this vault already holds: a user's edit to
+  // its file is then kept under every conflict strategy, `overwrite` included.
+  keepsLocalEdits?: boolean;
+};
+
+// The file an earlier run left in this vault for a record, per the ledger.
+// `isUntouched` says whether it still holds the exact bytes the CLI wrote.
+type HeldFile = {
+  path: string;
+  contentHash: string;
+  identity: FileIdentity;
+  isUntouched: boolean;
 };
 
 // Hash of the exact bytes writeMarkdown put on disk, used only to compare one
@@ -654,14 +668,14 @@ const serverChangeDroppedForLocalEdit = (
 
 // Whether a reused file should be rewritten with the freshly fetched content.
 // `overwrite` always refreshes — the user opted into the newest record winning
-// the slug. suffix/skip refresh only in the narrow server-changed-and-untouched
+// the slug — except for a record the ledger holds (keepsLocalEdits). suffix/skip refresh only in the narrow server-changed-and-untouched
 // case above; otherwise they preserve the existing file.
 const shouldRewriteReusedFile = (
   reusableState: WrittenRecordState,
   renderedContent: string,
   conflictStrategy: ConflictStrategy,
 ): boolean => {
-  if (conflictStrategy === "overwrite") {
+  if (conflictStrategy === "overwrite" && !reusableState.keepsLocalEdits) {
     return true;
   }
 
@@ -686,12 +700,14 @@ const rememberWrittenState = (
   writtenPath: string,
   content: string,
   outputDirectory: string,
+  keepsLocalEdits: boolean | undefined,
 ): void => {
   writtenState.set(recordUuid, {
     path: writtenPath,
     outputDirectory: resolve(outputDirectory),
     contentHash: hashContent(content),
     identity: readRegularFileIdentity(writtenPath) ?? undefined,
+    keepsLocalEdits,
   });
 };
 
@@ -724,6 +740,7 @@ const reuseWrittenFile = (
       reusableState.path,
       content,
       reusableState.outputDirectory,
+      reusableState.keepsLocalEdits,
     );
 
     return reusableState.path;
@@ -738,6 +755,122 @@ const reuseWrittenFile = (
   }
 
   return reusableState.path;
+};
+
+// Null when a ledger path leads outside the vault, lexically or through a
+// symlinked folder.
+const resolveHeldPath = (
+  outputDirectory: string,
+  ledgerPath: string,
+): string | null => {
+  try {
+    return resolveWithinVault(outputDirectory, ledgerPath);
+  } catch (error) {
+    if (error instanceof FilePathViolationError) {
+      return null;
+    }
+
+    throw error;
+  }
+};
+
+// An entry without a root predates root tracking, so (as `records deletions`
+// does) the file found at its path decides.
+const isEntryForVault = (
+  entry: LedgerEntry,
+  outputDirectory: string,
+): boolean => {
+  return (
+    entry.root === undefined || isSameVaultRoot(entry.root, outputDirectory)
+  );
+};
+
+// Null when there is nothing of this record's to reuse or protect: no entry, an
+// entry for another vault, or no regular file left at its path.
+const findHeldFile = (
+  outputDirectory: string,
+  entry: LedgerEntry | undefined,
+): HeldFile | null => {
+  if (!entry || !isEntryForVault(entry, outputDirectory)) {
+    return null;
+  }
+
+  const path = resolveHeldPath(outputDirectory, entry.path);
+
+  if (!path) {
+    return null;
+  }
+
+  const identity = readRegularFileIdentity(path);
+
+  if (!identity) {
+    return null;
+  }
+
+  return {
+    path,
+    contentHash: entry.contentHash,
+    identity,
+    isUntouched: localFileMatchesBaseline(path, entry.contentHash),
+  };
+};
+
+// True when the server still means the held file: it names the same path, or
+// none the CLI can use. A different path is a move, written as a new note.
+const isHeldFileTarget = (
+  serverFilePath: string | null | undefined,
+  basePath: string,
+  heldFile: HeldFile,
+): boolean => {
+  if (serverFilePath === null || serverFilePath === undefined) {
+    return true;
+  }
+
+  if (isLegacyLocalFilePath(serverFilePath)) {
+    return true;
+  }
+
+  return pathKey(basePath) === pathKey(heldFile.path);
+};
+
+// `overwrite` must not replace the user's edit. Compared by file identity, so a
+// different spelling of the same file is caught too.
+const wouldOverwriteEdit = (
+  conflictStrategy: ConflictStrategy,
+  basePath: string,
+  heldFile: HeldFile | null,
+): boolean => {
+  if (conflictStrategy !== "overwrite" || !heldFile || heldFile.isUntouched) {
+    return false;
+  }
+
+  const targetIdentity = readRegularFileIdentity(basePath);
+
+  return (
+    targetIdentity !== null &&
+    fileIdentityMatches(heldFile.identity, targetIdentity)
+  );
+};
+
+// Carries a held file into this process's written state, so it is reused and
+// re-recorded exactly like a file written by an earlier pass.
+const trackHeldFile = (
+  writtenState: Map<string, WrittenRecordState>,
+  recordUuid: string,
+  heldFile: HeldFile,
+  outputDirectory: string,
+): WrittenRecordState => {
+  const state: WrittenRecordState = {
+    path: heldFile.path,
+    outputDirectory: resolve(outputDirectory),
+    contentHash: heldFile.contentHash,
+    identity: heldFile.identity,
+    keepsLocalEdits: true,
+  };
+  evictStalePathOwners(writtenState, heldFile.path, recordUuid);
+  writtenState.set(recordUuid, state);
+
+  return state;
 };
 
 // Batch-wide precondition for writing: the output directory must be configured
@@ -779,7 +912,9 @@ export const ensureOutputDirectory = (): string => {
 // frontmatter block (see buildRecordDocument). `droppedServerChanges` collects
 // the uuid of any reused record whose changed server revision was dropped in
 // favor of a local vault edit, so the caller can warn and defer the delete
-// (see serverChangeDroppedForLocalEdit, issue #110).
+// (see serverChangeDroppedForLocalEdit, issue #110). `ledgerEntry` is what the
+// ledger holds for this uuid from an earlier run: an untouched file is rewritten
+// in place and an edited one is never overwritten (see findHeldFile).
 export const writeMarkdown = (
   record: Record,
   conflictStrategy: ConflictStrategy = DEFAULT_CONFLICT_STRATEGY,
@@ -787,6 +922,7 @@ export const writeMarkdown = (
   includeFrontmatter = true,
   writtenState: Map<string, WrittenRecordState> = new Map(),
   droppedServerChanges: Set<string> = new Set(),
+  ledgerEntry?: LedgerEntry,
 ): string | null => {
   const outputDirectory = ensureOutputDirectory();
 
@@ -826,15 +962,40 @@ export const writeMarkdown = (
     outputDirectory,
   );
   const basePath = resolveBasePath(outputDirectory, relativePath);
+  const heldFile = findHeldFile(outputDirectory, ledgerEntry);
+
+  // The record was edited on the server after an earlier run wrote it here:
+  // rewrite that same file rather than applying the conflict strategy to it.
+  if (
+    heldFile?.isUntouched &&
+    isHeldFileTarget(record.filePath, basePath, heldFile)
+  ) {
+    seenSlugs.set(pathKey(heldFile.path), record.uuid);
+
+    return reuseWrittenFile(
+      trackHeldFile(writtenState, record.uuid, heldFile, outputDirectory),
+      content,
+      conflictStrategy,
+      record.uuid,
+      writtenState,
+      droppedServerChanges,
+    );
+  }
 
   ensureParentDirectory(outputDirectory, basePath);
 
-  const effectiveStrategy = resolveStrategyForSlug(
+  const effectiveStrategy = wouldOverwriteEdit(
     conflictStrategy,
     basePath,
-    record.uuid,
-    seenSlugs,
-  );
+    heldFile,
+  )
+    ? "suffix"
+    : resolveStrategyForSlug(
+        conflictStrategy,
+        basePath,
+        record.uuid,
+        seenSlugs,
+      );
   const writer =
     STRATEGY_WRITERS.get(effectiveStrategy) ?? writeToFirstAvailablePath;
 
@@ -869,6 +1030,7 @@ export const writeMarkdown = (
       writtenPath,
       content,
       outputDirectory,
+      heldFile !== null,
     );
   }
 
@@ -967,6 +1129,7 @@ const previewRecordWrite = (
   conflictStrategy: ConflictStrategy,
   outputDirectory: string,
   plannedPaths: Set<string>,
+  ledgerEntry: LedgerEntry | undefined,
 ): WritePreview => {
   try {
     return planRecordWrite(
@@ -974,6 +1137,7 @@ const previewRecordWrite = (
       conflictStrategy,
       outputDirectory,
       plannedPaths,
+      ledgerEntry,
     );
   } catch (error) {
     if (!(error instanceof FilePathViolationError)) {
@@ -994,6 +1158,7 @@ const planRecordWrite = (
   conflictStrategy: ConflictStrategy,
   outputDirectory: string,
   plannedPaths: Set<string>,
+  ledgerEntry: LedgerEntry | undefined,
 ): WritePreview => {
   const slug = slugifyTitle(record.title, record.uuid);
   const relativePath = resolveWriteRelativePath(
@@ -1003,6 +1168,16 @@ const planRecordWrite = (
   );
   const basePath = resolveBasePath(outputDirectory, relativePath);
   const baseKey = pathKey(basePath);
+  const heldFile = findHeldFile(outputDirectory, ledgerEntry);
+
+  if (
+    heldFile?.isUntouched &&
+    isHeldFileTarget(record.filePath, basePath, heldFile)
+  ) {
+    plannedPaths.add(pathKey(heldFile.path));
+    return { record, path: heldFile.path, action: "overwrite" };
+  }
+
   const baseTaken = plannedPaths.has(baseKey) || existsSync(basePath);
 
   if (conflictStrategy === "skip" && baseTaken) {
@@ -1014,7 +1189,11 @@ const planRecordWrite = (
     return { record, path: basePath, action: "write" };
   }
 
-  if (conflictStrategy === "overwrite" && !plannedPaths.has(baseKey)) {
+  if (
+    conflictStrategy === "overwrite" &&
+    !plannedPaths.has(baseKey) &&
+    !wouldOverwriteEdit(conflictStrategy, basePath, heldFile)
+  ) {
     plannedPaths.add(baseKey);
     return {
       record,
@@ -1039,12 +1218,19 @@ const planRecordWrite = (
 export const buildWritePreview = (
   records: Record[],
   conflictStrategy: ConflictStrategy = DEFAULT_CONFLICT_STRATEGY,
+  ledgerEntries: { [uuid: string]: LedgerEntry } = {},
 ): WritePreview[] => {
   const outputDirectory = requireOutputDirectory();
   const plannedPaths = new Set<string>();
 
   return records.map((record) =>
-    previewRecordWrite(record, conflictStrategy, outputDirectory, plannedPaths),
+    previewRecordWrite(
+      record,
+      conflictStrategy,
+      outputDirectory,
+      plannedPaths,
+      ledgerEntries[record.uuid],
+    ),
   );
 };
 

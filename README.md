@@ -170,6 +170,21 @@ markpost account settings:
 - **`conflictStrategy`** — how same-name files are handled (`suffix`,
   `overwrite`, or `skip`).
 
+**Records edited after a sync.** Editing a synced record's title or content
+queues it again. When `sync` had marked it synced (`autoDelete` off), it
+rewrites the file it wrote for that record, under every conflict strategy, as
+long as you have not changed that file since. It remembers the file in the same
+ledger `records deletions` uses (`vault-ledger.json`).
+
+- If you edited the file, your text is kept: `suffix` writes a `-2` copy, `skip`
+  leaves the record pending, and `overwrite` also writes a `-2` copy.
+- If you deleted or moved the file, or it was written under another output
+  directory, the record is written like a new one.
+- If the record's `filePath` changed on the server, `sync` writes the new path
+  and leaves the old file where it is. The old file is no longer tracked.
+- If the ledger cannot be read, `sync` warns and treats `overwrite` as `suffix`
+  for that pass.
+
 **One sync at a time.** `markpost sync` (and `--once`) takes a lock file,
 `sync.lock`, in the same config directory as your settings (`markpost config
 path` shows it). A second sync started while one is running prints "Another

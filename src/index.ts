@@ -75,6 +75,7 @@ import { checkConfig, getConfigPath } from "#src/libs/config.js";
 import { AUTH_FAILURE_NOTICE, hasSeenAuthFailure } from "#src/libs/alpha.js";
 import { warnMessage, messageFromError } from "#src/libs/errors.js";
 import {
+  getLedgerEntries,
   LedgerEntry,
   recordLedgerEntries,
   removeLedgerEntries,
@@ -688,6 +689,28 @@ function extractErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+type WritePlanInputs = {
+  ledgerEntries: { [uuid: string]: LedgerEntry };
+  conflictStrategy: ConflictStrategy;
+};
+
+// The ledger tells a write which files the user has edited. Without it,
+// `overwrite` could replace one of them, so that pass uses `suffix` instead.
+function readWritePlanInputs(
+  conflictStrategy: ConflictStrategy,
+): WritePlanInputs {
+  try {
+    return { ledgerEntries: getLedgerEntries(), conflictStrategy };
+  } catch (error) {
+    const fallback =
+      conflictStrategy === "overwrite" ? "suffix" : conflictStrategy;
+    warnMessage(
+      `Could not read the written-files ledger, so edited records may be written as new files (conflict strategy for this pass: ${fallback}): ${messageFromError(error)}`,
+    );
+    return { ledgerEntries: {}, conflictStrategy: fallback };
+  }
+}
+
 // One record's write, contained: a throw (EACCES/EISDIR, a full disk, ...) is
 // caught and returned as a `failed` outcome so a single bad record can't abort
 // the batch and hide files already written for the records around it.
@@ -698,6 +721,7 @@ function writeRecordSafely(
   includeFrontmatter: boolean,
   writtenState: Map<string, WrittenRecordState>,
   droppedServerChanges: Set<string>,
+  ledgerEntry: LedgerEntry | undefined,
 ): WriteOutcome {
   try {
     const filePath = writeMarkdown(
@@ -707,6 +731,7 @@ function writeRecordSafely(
       includeFrontmatter,
       writtenState,
       droppedServerChanges,
+      ledgerEntry,
     );
 
     if (filePath === null) {
@@ -727,7 +752,7 @@ function writeRecordSafely(
 // still writes; the caller surfaces the failures and exits non-zero.
 function writeRecords(
   records: Record[],
-  conflictStrategy: ConflictStrategy,
+  { conflictStrategy, ledgerEntries }: WritePlanInputs,
   includeFrontmatter: boolean,
   seenSlugs: Map<string, string>,
   writtenState: Map<string, WrittenRecordState>,
@@ -750,6 +775,7 @@ function writeRecords(
       includeFrontmatter,
       writtenState,
       droppedServerChangeUuids,
+      ledgerEntries[record.uuid],
     );
 
     if (outcome.status === "written") {
@@ -1354,7 +1380,12 @@ function reportDryRunPlan(
     ),
   );
 
-  const previews = buildWritePreview(records, conflictStrategy);
+  const inputs = readWritePlanInputs(conflictStrategy);
+  const previews = buildWritePreview(
+    records,
+    inputs.conflictStrategy,
+    inputs.ledgerEntries,
+  );
   printWritePreview(previews);
   printServerPreview(previews, autoDelete, settingsOk);
   recordDryRunPlan(summary, {
@@ -1568,7 +1599,7 @@ async function runDefaultSync({
       droppedServerChangeUuids,
     } = writeRecords(
       allRecords,
-      conflictStrategy,
+      readWritePlanInputs(conflictStrategy),
       includeFrontmatter,
       processSeenSlugs,
       processWrittenState,
