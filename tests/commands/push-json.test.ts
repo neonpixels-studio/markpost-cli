@@ -15,6 +15,11 @@ vi.mock("#src/libs/vault-placement.js", () => ({
   findVaultPlacement: vi.fn(() => null),
 }));
 
+vi.mock("#src/libs/interruptible-wait.js", () => ({
+  waitUnlessInterrupted: vi.fn(),
+}));
+
+const TOO_MANY_REQUESTS = 429;
 const BAD_REQUEST = 422;
 const UNAUTHORIZED = 401;
 const SERVER_ERROR = 500;
@@ -168,6 +173,52 @@ describe("markpost push --json", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("lists a file once when a retry after a 429 succeeds", async () => {
+    const { runPushCommand, createRecord } = await arrange({
+      files: ["a.md"],
+    });
+    vi.mocked(createRecord)
+      .mockRejectedValueOnce(
+        new api.ApiRequestError("slow down", TOO_MANY_REQUESTS),
+      )
+      .mockResolvedValueOnce(recordWithUuid("uuid-a"));
+
+    await runPushCommand(["--json", "a.md"]);
+
+    expect(documents()).toEqual([
+      expect.objectContaining({
+        exitCode: 0,
+        error: null,
+        pushed: [{ uuid: "uuid-a", path: "a.md" }],
+        failed: [],
+        notAttempted: [],
+      }),
+    ]);
+  });
+
+  it("carries the signal exit code when a rate-limit wait is interrupted", async () => {
+    const { runPushCommand, createRecord } = await arrange();
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    const { SIGNAL_EXIT_CODES } = await import("#src/libs/sync-signals.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue("SIGINT");
+    vi.mocked(createRecord).mockRejectedValue(
+      new api.ApiRequestError("slow down", TOO_MANY_REQUESTS),
+    );
+
+    await runPushCommand(["--json", "notes"]);
+
+    expect(documents()).toEqual([
+      expect.objectContaining({
+        exitCode: SIGNAL_EXIT_CODES.SIGINT,
+        error: expect.stringContaining("Interrupted by SIGINT"),
+        failed: [{ path: "a.md", error: expect.any(String) }],
+        notAttempted: [{ path: "b.md" }, { path: "c.md" }],
+      }),
+    ]);
+    expect(process.exitCode).toBe(SIGNAL_EXIT_CODES.SIGINT);
+  });
+
   it("keeps the uuids already created when a request times out", async () => {
     const { runPushCommand, createRecord } = await arrange();
     vi.mocked(createRecord)
@@ -318,9 +369,10 @@ describe("markpost push --json", () => {
     await runPushCommand(["--json", "a.md"]);
 
     expect(documents()).toEqual([]);
-    expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining('"error":"fetch_failed"'),
-    );
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(
+      JSON.parse(String(vi.mocked(console.error).mock.calls[0][0])),
+    ).toEqual({ error: "fetch_failed", message: "store unwritable" });
   });
 
   it("treats --json after -- as a file and prints no document", async () => {

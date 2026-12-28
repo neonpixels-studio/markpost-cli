@@ -90,15 +90,19 @@ and warnings go to stderr. Exit codes do not change, and output without
 - `missing`: arguments that matched no markdown file, as `{ path }`.
 - `unreadable`: paths that exist but could not be read, as `{ path }`.
 - `notAttempted`: files never sent because the run ended early, as `{ path }`.
-  To retry a partial batch, push these and the `failed` paths again.
 
-A usage mistake or missing configuration prints no summary. It reports on stderr
-in the [JSON failure contract](#json-failure-contract) instead, and `--json`
-never prompts.
+To retry a partial batch, push the `notAttempted` paths again. Read each
+`failed` entry's `error` first: after a timeout or server error, check markpost
+for the record before pushing that file again, or you may create a duplicate.
+
+`push --json` uses the [JSON failure contract](#json-failure-contract) only for
+usage mistakes, missing configuration and other failures before the run starts:
+those print no summary, and `--json` never prompts. Later failures are reported
+in the summary on stdout.
 
 ### JSON failure contract
 
-Commands that accept `--json` (`get`, `config get`, `settings get`, `sources list`, `sources test`, `sources pause`, `sources resume`, `sources set-allowed-senders`, `sources clear-allowed-senders`, `tokens list`, `records list`, `records update`, `records delete`, `records deletions`, `events list`, `events export`, `export`, `push`) emit a
+Commands that accept `--json` (`get`, `config get`, `settings get`, `sources list`, `sources test`, `sources pause`, `sources resume`, `sources set-allowed-senders`, `sources clear-allowed-senders`, `tokens list`, `records list`, `records update`, `records delete`, `records deletions`, `events list`, `events export`, `export`) emit a
 single, uniform failure shape so a script can parse **any** failure the same
 way. On failure the CLI sets a non-zero exit code and prints one JSON object
 to **stderr**:

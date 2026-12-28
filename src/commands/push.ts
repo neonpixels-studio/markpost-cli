@@ -703,7 +703,11 @@ export const runPushCommand = async (
     const run = await pushFiles(files.map(fileTarget), summary);
     reportSummary(run, unresolvedCount, summary);
   } catch (error) {
-    console.error(chalk.redBright(toMessage(error)));
+    // Before the start, `--json` owes stderr the failure object and no prose.
+    if (summary.started || !summary.json) {
+      console.error(chalk.redBright(toMessage(error)));
+    }
+
     process.exitCode = 1;
     recordThrown(summary, error);
   } finally {
