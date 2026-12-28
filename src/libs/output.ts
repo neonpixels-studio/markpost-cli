@@ -85,7 +85,7 @@ export const JSON_ERROR_FETCH_FAILED = "fetch_failed";
 // throw away valid, if incomplete, data — the separate code lets it choose.
 export const JSON_ERROR_PARTIAL_READ = "partial_read";
 
-const JSON_FLAG = "--json";
+export const JSON_FLAG = "--json";
 
 // Detect `--json` straight from argv, independent of a command's `parseArgs`
 // (which throws on an unrelated bad flag before it can report whether `--json`
