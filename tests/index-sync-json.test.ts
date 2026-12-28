@@ -335,7 +335,9 @@ describe("markpost sync --json", () => {
 
   it("reports a pass stopped before writing as stopped", async () => {
     const { installSyncShutdown } = await import("#src/libs/sync-signals.js");
-    await arrange();
+    await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
     let calls = 0;
     vi.mocked(installSyncShutdown).mockReturnValueOnce({
       shouldStop: () => {
@@ -354,6 +356,7 @@ describe("markpost sync --json", () => {
       exitCode: 1,
       problems: ["stopped"],
       written: [],
+      senderUnverified: [{ uuid: "uuid-1" }],
     });
   });
 
@@ -520,7 +523,7 @@ describe("markpost sync --json", () => {
 
   it("reports a file write failure as write_failed with the record and message", async () => {
     const { writeMarkdown } = await arrange({
-      records: [firstRecord, secondRecord],
+      records: [{ ...firstRecord, senderUnverified: true }, secondRecord],
     });
     vi.mocked(writeMarkdown).mockImplementation((record: Record) => {
       if (record.uuid === "uuid-1") {
@@ -537,11 +540,14 @@ describe("markpost sync --json", () => {
       problems: ["write_failed"],
       failed: [{ uuid: "uuid-1", error: "EACCES: permission denied" }],
       written: [{ uuid: "uuid-2", path: "/mock/output/uuid-2.md" }],
+      senderUnverified: [{ uuid: "uuid-1" }],
     });
   });
 
   it("lists a record the skip strategy left alone", async () => {
-    const { writeMarkdown } = await arrange();
+    const { writeMarkdown } = await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
     vi.mocked(writeMarkdown).mockReturnValue(null);
 
     await import("#src/index.js");
@@ -549,6 +555,7 @@ describe("markpost sync --json", () => {
     expect(summaries()[0]).toMatchObject({
       skipped: [{ uuid: "uuid-1" }],
       written: [],
+      senderUnverified: [{ uuid: "uuid-1" }],
       problems: [],
     });
   });

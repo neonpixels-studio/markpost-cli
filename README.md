@@ -133,7 +133,7 @@ the updated record the same way) print a warning for a flagged record.
 `sync` still writes it to your vault, and deletes or marks it synced, like any
 other record, so check the note before you trust it.
 
-With `--json`, `get` and `records list` print no warning: read the
+With `--json`, `get`, `records list`, and `records update` print no warning: read the
 `senderUnverified` field on each record. `sync --json` lists the flagged records
 under [`senderUnverified`](#sync-json-summary).
 
