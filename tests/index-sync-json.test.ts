@@ -65,6 +65,7 @@ vi.mock("#src/libs/vault-root.js", () => ({
 // The ledger is a conf-backed store under the developer's real config
 // directory; stub its writer so sync tests never touch it.
 vi.mock("#src/libs/vault-ledger.js", () => ({
+  getLedgerEntries: vi.fn(() => ({})),
   recordLedgerEntries: vi.fn(),
   removeLedgerEntries: vi.fn(),
 }));

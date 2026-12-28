@@ -75,6 +75,7 @@ vi.mock("#src/libs/vault-root.js", () => ({
 // The ledger is a conf-backed store under the developer's real config
 // directory; stub its writer so sync tests never touch it.
 vi.mock("#src/libs/vault-ledger.js", () => ({
+  getLedgerEntries: vi.fn(() => ({})),
   recordLedgerEntries: vi.fn(),
   removeLedgerEntries: vi.fn(),
 }));
@@ -707,6 +708,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     expect(mockSpinner.success).toHaveBeenCalledWith("Fetched 1 records!");
     expect(mockSpinner.start).toHaveBeenCalledWith("Writing records...");
@@ -771,6 +773,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     expect(writeMarkdown).toHaveBeenCalledWith(
       mockRecord2,
@@ -779,6 +782,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     // The whole reason seenSlugs is threaded is that every record in a batch
     // shares one Set — assert the exact same instance reaches both calls, so
@@ -1263,6 +1267,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     expect(deleteRecords).toHaveBeenCalledWith(["abc-123"]);
     // The run ends on the truncation warning, not the green delete-success line.
@@ -1359,6 +1364,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     expect(mockSpinner.success).toHaveBeenCalledWith("Wrote 1 records!");
     expect(console.log).toHaveBeenCalledWith(
@@ -1636,6 +1642,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
   });
 
@@ -1670,6 +1677,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
   });
 
@@ -1704,6 +1712,7 @@ describe("index", () => {
       false,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
   });
 
@@ -3471,6 +3480,7 @@ describe("index", () => {
       true,
       expect.any(Map),
       expect.any(Set),
+      undefined,
     );
     expect(console.log).toHaveBeenCalledWith(
       expect.stringContaining("Could not read settings"),
@@ -4340,6 +4350,7 @@ describe("index", () => {
       expect(buildWritePreview).toHaveBeenCalledWith(
         [mockRecord, secondRecord],
         "suffix",
+        new Map(),
       );
       // Every mutation path must be short-circuited.
       expect(writeMarkdown).not.toHaveBeenCalled();
@@ -5101,6 +5112,159 @@ describe("index", () => {
         false,
       );
       expect(process.exitCode).toBe(1);
+    });
+  });
+
+  describe("written-files ledger passed to the write", () => {
+    const heldEntry = { path: "test-title.md", contentHash: "hash" };
+
+    const runOverwriteSync = async ({
+      outcome = MARK_SYNCED,
+      beforeRun = () => {},
+    }: {
+      outcome?: MarkSyncedOutcome;
+      beforeRun?: () => void;
+    } = {}): Promise<void> => {
+      const { fetchAllRecords, markRecordsSynced } =
+        await import("#src/libs/records.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { default: yoctoSpinner } = await import("yocto-spinner");
+
+      vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(fetchSettings).mockResolvedValue(
+        mockSettings({ conflictStrategy: "overwrite", autoDelete: false }),
+      );
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [mockRecord],
+        partial: false,
+      });
+      vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
+      vi.mocked(markRecordsSynced).mockImplementation(markResultAll(outcome));
+      beforeRun();
+
+      await import("#src/index.js");
+    };
+
+    it("hands writeMarkdown the record's ledger entry", async () => {
+      const { getLedgerEntries } = await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync();
+
+      const [call] = vi.mocked(writeMarkdown).mock.calls;
+      expect(call[1]).toBe("overwrite");
+      expect(call[6]).toEqual(heldEntry);
+    });
+
+    it("saves a held record's new hash even when mark-synced fails", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { markRecordsSynced } = await import("#src/libs/records.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: heldEntry.path,
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return heldEntry.path;
+          });
+        },
+      });
+
+      expect(markRecordsSynced).toHaveBeenCalled();
+      expect(recordLedgerEntries).toHaveBeenCalledWith({
+        [mockRecord.uuid]: expect.objectContaining({
+          contentHash: "new-hash",
+        }),
+      });
+    });
+
+    it("leaves the entry on the edited file when a copy is not mark-synced", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: "test-title-2.md",
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return "test-title-2.md";
+          });
+        },
+      });
+
+      expect(recordLedgerEntries).not.toHaveBeenCalled();
+    });
+
+    it("saves a moved note's new path even when mark-synced fails", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(fetchAllRecords).mockResolvedValue({
+            ok: true,
+            records: [{ ...mockRecord, filePath: "moved.md" }],
+            partial: false,
+          });
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: "moved.md",
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return "moved.md";
+          });
+        },
+      });
+
+      expect(recordLedgerEntries).toHaveBeenCalledWith({
+        [mockRecord.uuid]: expect.objectContaining({ path: "moved.md" }),
+      });
+    });
+
+    it("warns and writes with suffix instead of overwrite when the ledger cannot be read", async () => {
+      const { getLedgerEntries } = await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      vi.mocked(getLedgerEntries).mockImplementation(() => {
+        throw new Error("corrupt ledger");
+      });
+
+      await runOverwriteSync();
+
+      const [call] = vi.mocked(writeMarkdown).mock.calls;
+      expect(call[1]).toBe("suffix");
+      expect(call[6]).toBeUndefined();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("corrupt ledger"),
+      );
     });
   });
 });
