@@ -20,7 +20,7 @@ vi.mock("#src/libs/interruptible-wait.js", () => ({
 }));
 
 const TOO_MANY_REQUESTS = 429;
-const BAD_REQUEST = 422;
+const UNPROCESSABLE_CONTENT = 422;
 const UNAUTHORIZED = 401;
 const SERVER_ERROR = 500;
 
@@ -130,7 +130,9 @@ describe("markpost push --json", () => {
     });
     vi.mocked(createRecord)
       .mockResolvedValueOnce(recordWithUuid("uuid-a"))
-      .mockRejectedValueOnce(new api.ApiRequestError("bad title", BAD_REQUEST))
+      .mockRejectedValueOnce(
+        new api.ApiRequestError("bad title", UNPROCESSABLE_CONTENT),
+      )
       .mockResolvedValueOnce(null);
 
     await runPushCommand(["notes", "--json"]);
