@@ -1400,7 +1400,7 @@ describe("runRecordsCommand", () => {
 
         expect(console.error).toHaveBeenCalledWith(
           expect.stringContaining(
-            'Failed to update record "abc-123": Request failed (422): Invalid Attribute: Each tag must be at most 100 characters long',
+            'Failed to update record "abc-123": Request failed (HTTP 422): Invalid Attribute: Each tag must be at most 100 characters long',
           ),
         );
         expect(process.exitCode).toBe(1);
