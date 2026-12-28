@@ -239,8 +239,61 @@ describe("markpost sync --json", () => {
       ],
       markedSynced: [],
       unsettled: [],
+      senderUnverified: [],
     });
     expect(process.exitCode).toBeFalsy();
+  });
+
+  it.each([
+    { argv: ["--once"], label: "a real pass" },
+    { argv: ["--dry-run"], label: "a dry run" },
+  ])("lists and warns about unverified senders in $label", async ({ argv }) => {
+    process.argv = ["node", "index.js", "sync", ...argv, "--json"];
+    const flagged = {
+      ...secondRecord,
+      title: "Spoofed\u001b[2J",
+      senderUnverified: true,
+    };
+    const { buildWritePreview } = await arrange({
+      records: [firstRecord, flagged],
+    });
+    vi.mocked(buildWritePreview).mockReturnValue([]);
+
+    await import("#src/index.js");
+
+    expect(stdoutWrites).toHaveLength(1);
+    expect(summaries()[0]).toMatchObject({
+      exitCode: 0,
+      problems: [],
+      senderUnverified: [{ uuid: "uuid-2" }],
+    });
+    expect(stderrLines()).toContain("  ? Spoofed [2J (uuid-2)");
+    expect(stderrLines().join("\n")).not.toContain("First (uuid-1)");
+  });
+
+  it("still writes a record from an unverified sender", async () => {
+    const { writeMarkdown } = await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
+
+    await import("#src/index.js");
+
+    expect(writeMarkdown).toHaveBeenCalledOnce();
+    expect(summaries()[0]).toMatchObject({
+      written: [{ uuid: "uuid-1", path: "/mock/output/uuid-1.md" }],
+      senderUnverified: [{ uuid: "uuid-1" }],
+    });
+  });
+
+  it("prints no sender warning when no record is flagged", async () => {
+    await arrange({
+      records: [firstRecord, { ...secondRecord, senderUnverified: false }],
+    });
+
+    await import("#src/index.js");
+
+    expect(stderrLines().join("\n")).not.toContain("sender not verified");
+    expect(summaries()[0]).toMatchObject({ senderUnverified: [] });
   });
 
   it("sends progress lines that normally use console.log to stderr", async () => {
@@ -443,6 +496,7 @@ describe("markpost sync --json", () => {
       error: "401 Unauthorized",
       written: [],
       unsettled: [],
+      senderUnverified: [],
     });
   });
 

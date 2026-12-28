@@ -155,6 +155,27 @@ describe("runRecordsCommand", () => {
   });
 
   describe("list", () => {
+    it("warns once, only under the record from an unverified sender", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [
+          { ...firstRecord, senderUnverified: false },
+          { ...secondRecord, senderUnverified: true },
+        ],
+        partial: false,
+      });
+      const { runRecordsCommand } = await import("#src/commands/records.js");
+
+      await runRecordsCommand(["list"]);
+
+      const lines = vi.mocked(console.log).mock.calls.map(([line]) => line);
+      const warningIndexes = lines.flatMap((line, index) =>
+        String(line).includes("sender not verified") ? [index] : [],
+      );
+      expect(warningIndexes).toEqual([lines.length - 1]);
+    });
+
     it('prints "No records found." when there are none', async () => {
       const { fetchAllRecords } = await import("#src/libs/records.js");
       vi.mocked(fetchAllRecords).mockResolvedValue({

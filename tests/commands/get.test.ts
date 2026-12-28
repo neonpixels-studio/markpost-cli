@@ -23,6 +23,7 @@ vi.mock("chalk", () => ({
   default: {
     redBright: vi.fn((value: unknown) => value),
     bold: vi.fn((value: unknown) => value),
+    yellow: vi.fn((value: unknown) => value),
   },
 }));
 
@@ -71,6 +72,31 @@ describe("runGetCommand", () => {
 
     expect(checkConfig).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { senderUnverified: true, warnings: 1 },
+    { senderUnverified: false, warnings: 0 },
+    { senderUnverified: undefined, warnings: 0 },
+  ])(
+    "prints $warnings sender warning(s) when senderUnverified is $senderUnverified",
+    async ({ senderUnverified, warnings }) => {
+      const { fetchRecord } = await import("#src/libs/records.js");
+      vi.mocked(fetchRecord).mockResolvedValue({
+        ...mockRecord,
+        senderUnverified,
+      });
+      const { runGetCommand } = await import("#src/commands/get.js");
+
+      await runGetCommand(["abc-123"]);
+
+      const printed = vi
+        .mocked(console.log)
+        .mock.calls.filter(([line]) =>
+          String(line).includes("sender not verified"),
+        );
+      expect(printed).toHaveLength(warnings);
+    },
+  );
 
   it("fetches and prints the record", async () => {
     const { checkConfig } = await import("#src/libs/config.js");

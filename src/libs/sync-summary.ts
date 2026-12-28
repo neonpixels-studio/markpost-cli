@@ -54,6 +54,7 @@ export type SyncSummary = {
   deleted: SyncEntry[];
   markedSynced: SyncEntry[];
   unsettled: SyncEntry[];
+  senderUnverified: SyncEntry[];
 };
 
 export const createSyncSummary = ({
@@ -80,6 +81,7 @@ export const createSyncSummary = ({
   deleted: [],
   markedSynced: [],
   unsettled: [],
+  senderUnverified: [],
 });
 
 const toSyncEntries = (records: WrittenLike[]): SyncEntry[] =>
@@ -118,6 +120,13 @@ export const recordProblem = (
   problem: SyncProblem,
 ): void => {
   summary.problems.add(problem);
+};
+
+export const recordSenderUnverified = (
+  summary: SyncSummary,
+  records: Pick<Record, "uuid">[],
+): void => {
+  summary.senderUnverified = records.map(({ uuid }) => ({ uuid }));
 };
 
 export const recordWritePhase = (
@@ -279,6 +288,7 @@ export const toSyncReport = (summary: SyncSummary, exitCode: number) => ({
   deleted: summary.deleted,
   markedSynced: summary.markedSynced,
   unsettled: summary.unsettled,
+  senderUnverified: summary.senderUnverified,
 });
 
 // Straight to stdout rather than console.log: during `sync --json` console.log

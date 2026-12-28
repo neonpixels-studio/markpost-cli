@@ -37,6 +37,7 @@ describe("sync summary", () => {
       deleted: [],
       markedSynced: [],
       unsettled: [],
+      senderUnverified: [],
     });
   });
 
