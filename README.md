@@ -258,8 +258,9 @@ change, and output without `--json` is unchanged.
   requested record is listed.
 - `senderUnverified`: every fetched record flagged for an
   [unverified email sender](#unverified-email-senders), as `{ uuid }`. It is
-  listed here whether or not it was written, and also appears in the other
-  lists. A flag alone is not a problem: it changes neither `problems` nor the
+  listed here whether or not it was written. It also appears in the list for
+  its outcome, unless the pass ended before any record was processed (`stopped`
+  or `error`). A flag alone is not a problem: it changes neither `problems` nor the
   exit code.
 - `error`: the message of an unexpected error that ended the pass, otherwise
   `null`.

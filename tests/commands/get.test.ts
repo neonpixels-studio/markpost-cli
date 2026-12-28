@@ -98,6 +98,23 @@ describe("runGetCommand", () => {
     },
   );
 
+  it("keeps senderUnverified and prints no warning with --json", async () => {
+    const { fetchRecord } = await import("#src/libs/records.js");
+    vi.mocked(fetchRecord).mockResolvedValue({
+      ...mockRecord,
+      senderUnverified: true,
+    });
+    const { runGetCommand } = await import("#src/commands/get.js");
+
+    await runGetCommand(["abc-123", "--json"]);
+
+    expect(console.log).toHaveBeenCalledOnce();
+    const output = String(vi.mocked(console.log).mock.calls[0][0]);
+    expect(JSON.parse(output)).toMatchObject({ senderUnverified: true });
+    expect(output).not.toContain("sender not verified");
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
   it("fetches and prints the record", async () => {
     const { checkConfig } = await import("#src/libs/config.js");
     const { fetchRecord } = await import("#src/libs/records.js");
