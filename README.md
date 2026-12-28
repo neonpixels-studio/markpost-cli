@@ -85,15 +85,21 @@ and warnings go to stderr. Exit codes do not change, and output without
   run that only had per-file failures or unresolved inputs reports `null`.
 - `pushed`: the created records, as `{ uuid, path }`. `path` is the file as
   resolved from your arguments, or `<stdin>`.
-- `failed`: files that were sent, or could not be read, as `{ path, error }`. A
-  request that timed out or got a server error may still have created a record.
+- `failed`: files that were not pushed for a reason of their own, or that the
+  run ended on, as `{ path, error }`. Some never reached markpost (an unreadable
+  file, a refused `MARKPOST_BASE_URL`).
 - `missing`: arguments that matched no markdown file, as `{ path }`.
 - `unreadable`: paths that exist but could not be read, as `{ path }`.
 - `notAttempted`: files never sent because the run ended early, as `{ path }`.
 
-To retry a partial batch, push the `notAttempted` paths again. Read each
-`failed` entry's `error` first: after a timeout or server error, check markpost
-for the record before pushing that file again, or you may create a duplicate.
+To retry a partial batch, push the `notAttempted` paths again. Check each
+`failed` entry first: unless its `error` shows markpost refused the request (an
+HTTP 4xx) or it was never sent, look for the record in markpost before pushing
+that file again, or you may create a duplicate. A timeout, a server error, a
+dropped connection and a bare `Failed to push` can all follow a saved record.
+
+A run killed by a signal (Ctrl-C while a request is in flight, for example)
+prints no summary. Ctrl-C during a rate-limit wait does print one.
 
 `push --json` uses the [JSON failure contract](#json-failure-contract) only for
 usage mistakes, missing configuration and other failures before the run starts:

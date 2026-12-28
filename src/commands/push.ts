@@ -583,24 +583,97 @@ const pushStdin = async (
   reportSummary(run, 0, summary);
 };
 
+const pushPaths = async (
+  paths: string[],
+  summary: PushSummary,
+): Promise<void> => {
+  const { dryRun, json } = summary;
+
+  // A dry run makes no network calls, so it doesn't need a configured token or
+  // output directory — let a user confirm which files a glob matches before
+  // setting up auth. The real push still requires config.
+  if (!dryRun && !(await checkConfig(json))) {
+    return;
+  }
+
+  markStarted(summary);
+
+  const { files, missing, skipped } = resolveMarkdownInputs(paths);
+
+  // Sanitize both unresolved-input lines: a `skipped` path is discovered by
+  // walking a directory (resolveMarkdownInputs), so it can carry a filename
+  // the user never typed and doesn't control — an escape sequence in that name
+  // must not reach the terminal live. `missing` echoes a user-typed glob (lower
+  // risk), but keeping both branches identical stops a reader having to work
+  // out which one is trusted.
+  for (const input of missing) {
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(`No markdown files found for "${input}".`),
+      ),
+    );
+  }
+
+  for (const path of skipped) {
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(`Skipped unreadable path "${path}".`),
+      ),
+    );
+  }
+
+  recordUnresolved(summary, { missing, unreadable: skipped });
+
+  if (files.length === 0) {
+    console.error(chalk.redBright(NO_FILES_MESSAGE));
+    recordError(summary, NO_FILES_MESSAGE);
+    process.exitCode = 1;
+    return;
+  }
+
+  const unresolvedCount = missing.length + skipped.length;
+
+  // A dry run stops before any createRecord call: report the resolved plan
+  // (which sets its own failure exit code for unresolved inputs) and return.
+  if (dryRun) {
+    reportPushDryRun(files, unresolvedCount);
+    recordDryRun(summary, files);
+    return;
+  }
+
+  const run = await pushFiles(files.map(fileTarget), summary);
+  reportSummary(run, unresolvedCount, summary);
+};
+
+// Split on the first `--`: args before it are flag-checked, args after it
+// are literal paths (so a dash-leading filename stays pushable). The
+// separator itself belongs to neither slice.
+const splitArguments = (
+  args: string[],
+): { optionArgs: string[]; literalPaths: string[] } => {
+  const separatorIndex = args.indexOf(OPTIONS_END);
+
+  if (separatorIndex === -1) {
+    return { optionArgs: args, literalPaths: [] };
+  }
+
+  return {
+    optionArgs: args.slice(0, separatorIndex),
+    literalPaths: args.slice(separatorIndex + 1),
+  };
+};
+
 export const runPushCommand = async (
   args: string[],
   readInput: ReadInput = readStdinText,
 ): Promise<void> => {
-  // Split on the first `--`: args before it are flag-checked, args after it
-  // are literal paths (so a dash-leading filename stays pushable). The
-  // separator itself belongs to neither slice.
-  const separatorIndex = args.indexOf(OPTIONS_END);
-  const optionArgs =
-    separatorIndex === -1 ? args : args.slice(0, separatorIndex);
-  const literalPaths =
-    separatorIndex === -1 ? [] : args.slice(separatorIndex + 1);
+  const { optionArgs, literalPaths } = splitArguments(args);
 
   const summary = createPushSummary({
     dryRun: args.includes(DRY_RUN_FLAG),
     json: hasJsonFlag(optionArgs),
   });
-  const { dryRun, json } = summary;
+  const { json } = summary;
 
   if (json) {
     // Stdout carries the document and nothing else.
@@ -648,60 +721,7 @@ export const runPushCommand = async (
       return;
     }
 
-    // A dry run makes no network calls, so it doesn't need a configured token or
-    // output directory — let a user confirm which files a glob matches before
-    // setting up auth. The real push still requires config.
-    if (!dryRun && !(await checkConfig(json))) {
-      return;
-    }
-
-    markStarted(summary);
-
-    const { files, missing, skipped } = resolveMarkdownInputs(paths);
-
-    // Sanitize both unresolved-input lines: a `skipped` path is discovered by
-    // walking a directory (resolveMarkdownInputs), so it can carry a filename
-    // the user never typed and doesn't control — an escape sequence in that name
-    // must not reach the terminal live. `missing` echoes a user-typed glob (lower
-    // risk), but keeping both branches identical stops a reader having to work
-    // out which one is trusted.
-    for (const input of missing) {
-      console.error(
-        chalk.redBright(
-          sanitizeForTerminal(`No markdown files found for "${input}".`),
-        ),
-      );
-    }
-
-    for (const path of skipped) {
-      console.error(
-        chalk.redBright(
-          sanitizeForTerminal(`Skipped unreadable path "${path}".`),
-        ),
-      );
-    }
-
-    recordUnresolved(summary, { missing, unreadable: skipped });
-
-    if (files.length === 0) {
-      console.error(chalk.redBright(NO_FILES_MESSAGE));
-      recordError(summary, NO_FILES_MESSAGE);
-      process.exitCode = 1;
-      return;
-    }
-
-    const unresolvedCount = missing.length + skipped.length;
-
-    // A dry run stops before any createRecord call: report the resolved plan
-    // (which sets its own failure exit code for unresolved inputs) and return.
-    if (dryRun) {
-      reportPushDryRun(files, unresolvedCount);
-      recordDryRun(summary, files);
-      return;
-    }
-
-    const run = await pushFiles(files.map(fileTarget), summary);
-    reportSummary(run, unresolvedCount, summary);
+    await pushPaths(paths, summary);
   } catch (error) {
     // Before the start, `--json` owes stderr the failure object and no prose.
     if (summary.started || !summary.json) {

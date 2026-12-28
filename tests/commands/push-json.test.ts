@@ -238,6 +238,23 @@ describe("markpost push --json", () => {
     ]);
   });
 
+  it("lists the current file as failed when BASE_URL is refused", async () => {
+    const { runPushCommand, createRecord } = await arrange();
+    vi.mocked(createRecord).mockRejectedValue(
+      new api.InvalidBaseUrlError("it is not a valid URL."),
+    );
+
+    await runPushCommand(["--json", "notes"]);
+
+    expect(documents()).toEqual([
+      expect.objectContaining({
+        exitCode: 1,
+        failed: [{ path: "a.md", error: expect.stringContaining("BASE_URL") }],
+        notAttempted: [{ path: "b.md" }, { path: "c.md" }],
+      }),
+    ]);
+  });
+
   it("points an auth failure at the waitlist", async () => {
     const { runPushCommand, createRecord } = await arrange();
     const { recordAuthFailure, withWaitlistSentence } =
