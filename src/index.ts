@@ -690,7 +690,8 @@ function extractErrorMessage(error: unknown): string {
 }
 
 type WritePlanInputs = {
-  ledgerEntries: { [uuid: string]: LedgerEntry };
+  // A Map, so a server uuid such as "constructor" finds nothing.
+  ledgerEntries: ReadonlyMap<string, LedgerEntry>;
   conflictStrategy: ConflictStrategy;
 };
 
@@ -700,14 +701,15 @@ function readWritePlanInputs(
   conflictStrategy: ConflictStrategy,
 ): WritePlanInputs {
   try {
-    return { ledgerEntries: getLedgerEntries(), conflictStrategy };
+    const ledgerEntries = new Map(Object.entries(getLedgerEntries()));
+    return { ledgerEntries, conflictStrategy };
   } catch (error) {
     const fallback =
       conflictStrategy === "overwrite" ? "suffix" : conflictStrategy;
     warnMessage(
       `Could not read the written-files ledger, so edited records may be written as new files (conflict strategy for this pass: ${fallback}): ${messageFromError(error)}`,
     );
-    return { ledgerEntries: {}, conflictStrategy: fallback };
+    return { ledgerEntries: new Map(), conflictStrategy: fallback };
   }
 }
 
@@ -775,7 +777,7 @@ function writeRecords(
       includeFrontmatter,
       writtenState,
       droppedServerChangeUuids,
-      ledgerEntries[record.uuid],
+      ledgerEntries.get(record.uuid),
     );
 
     if (outcome.status === "written") {
@@ -1022,25 +1024,31 @@ function currentVaultRoot(): string | undefined {
   }
 }
 
-// The writes that landed on the file the ledger already names. A new path (a
-// `-2` copy beside an edited file, or a moved note) waits for mark-synced: the
-// server still names the old path until then, so moving the entry early would
-// let `overwrite` replace the edited file on the next run.
-function rewrittenInPlace(
+// Ledger records whose write can be saved before mark-synced: it landed on the
+// file the ledger names, or on the path the server already asks for. A `-2`
+// copy beside an edited file waits, because the server still names the old path
+// and moving the entry early would let `overwrite` replace the edit next run.
+function savableBeforeSettle(
   records: WrittenRecord[],
   ledgerEntries: WritePlanInputs["ledgerEntries"],
 ): WrittenRecord[] {
-  return records.filter(
-    ({ record, filePath }) =>
-      Object.hasOwn(ledgerEntries, record.uuid) &&
-      ledgerEntries[record.uuid].path === toVaultRelativePath(filePath),
-  );
+  return records.filter(({ record, filePath }) => {
+    const entry = ledgerEntries.get(record.uuid);
+
+    if (!entry) {
+      return false;
+    }
+
+    const writtenPath = toVaultRelativePath(filePath);
+
+    return writtenPath === entry.path || writtenPath === record.filePath;
+  });
 }
 
 // Persists which vault file each record landed in (the written-state map is
 // process-memory only), so a later edit rewrites that file and `markpost records
 // deletions` can remove exactly the files this CLI wrote. Only mark-synced
-// records, and in-place rewrites of ledger files, qualify: a record the CLI itself deleted (autoDelete) also leaves a server
+// records, and earlier writes of ledger records (savableBeforeSettle), qualify: a record the CLI itself deleted (autoDelete) also leaves a server
 // tombstone, and must never be pruned. A ledger failure warns instead of
 // failing a sync whose real work already succeeded.
 function rememberWrittenFiles(
@@ -1621,10 +1629,10 @@ async function runDefaultSync({
       processWrittenState,
     );
     // Saved now, not at mark-synced: if that step fails, the next run would take
-    // this rewrite for a user's edit.
+    // this write for a user's edit, or miss a later edit to a moved note.
     rememberWrittenFiles(
       processWrittenState,
-      rewrittenInPlace(writtenRecords, writePlanInputs.ledgerEntries),
+      savableBeforeSettle(writtenRecords, writePlanInputs.ledgerEntries),
     );
     recordWritePhase(summary, {
       written: writtenRecords,

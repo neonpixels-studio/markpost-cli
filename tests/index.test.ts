@@ -4350,7 +4350,7 @@ describe("index", () => {
       expect(buildWritePreview).toHaveBeenCalledWith(
         [mockRecord, secondRecord],
         "suffix",
-        {},
+        new Map(),
       );
       // Every mutation path must be short-circuited.
       expect(writeMarkdown).not.toHaveBeenCalled();
@@ -5215,6 +5215,39 @@ describe("index", () => {
       });
 
       expect(recordLedgerEntries).not.toHaveBeenCalled();
+    });
+
+    it("saves a moved note's new path even when mark-synced fails", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(fetchAllRecords).mockResolvedValue({
+            ok: true,
+            records: [{ ...mockRecord, filePath: "moved.md" }],
+            partial: false,
+          });
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: "moved.md",
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return "moved.md";
+          });
+        },
+      });
+
+      expect(recordLedgerEntries).toHaveBeenCalledWith({
+        [mockRecord.uuid]: expect.objectContaining({ path: "moved.md" }),
+      });
     });
 
     it("warns and writes with suffix instead of overwrite when the ledger cannot be read", async () => {

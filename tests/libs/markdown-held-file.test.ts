@@ -288,23 +288,14 @@ describe.each(PLATFORMS)(
         expect(textAt(at("note.md"))).toContain("new body");
       });
 
-      it("previews a copy when an earlier record claims the file first", () => {
-        put(at(NOTE_PATH), OLD_TEXT);
-        const first = { ...record, uuid: "other", filePath: NOTE_PATH };
-
-        const previews = markdown.buildWritePreview([first, record], strategy, {
-          [record.uuid]: entryFor(),
-        });
-
-        expect(previews[1].path).not.toBe(previews[0].path);
-      });
-
       it("previews the same target the write lands on", () => {
         put(at(NOTE_PATH), OLD_TEXT);
         const preview = () =>
-          markdown.buildWritePreview([record], strategy, {
-            [record.uuid]: entryFor(),
-          })[0];
+          markdown.buildWritePreview(
+            [record],
+            strategy,
+            new Map([[record.uuid, entryFor()]]),
+          )[0];
 
         expect(preview()).toMatchObject({
           path: at(NOTE_PATH),
@@ -320,5 +311,26 @@ describe.each(PLATFORMS)(
         );
       });
     });
+
+    it.each([
+      ["overwrite", [NOTE_PATH, "overwrite"], [SUFFIXED_PATH, "write"]],
+      ["suffix", [SUFFIXED_PATH, "write"], [NOTE_PATH, "overwrite"]],
+      ["skip", [NOTE_PATH, "skip"], [NOTE_PATH, "overwrite"]],
+    ] as const)(
+      "previews under %s when an earlier record targets the held file",
+      (strategy, first, held) => {
+        put(at(NOTE_PATH), OLD_TEXT);
+
+        const previews = markdown.buildWritePreview(
+          [{ ...record, uuid: "other" }, record],
+          strategy,
+          new Map([[record.uuid, entryFor()]]),
+        );
+
+        expect(previews.map(({ path, action }) => [path, action])).toEqual(
+          [first, held].map(([path, action]) => [at(path), action]),
+        );
+      },
+    );
   },
 );

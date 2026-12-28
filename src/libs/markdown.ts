@@ -833,6 +833,19 @@ const isHeldFileTarget = (
   return pathKey(basePath) === pathKey(heldFile.path);
 };
 
+// The untouched held file this record should be rewritten into, or null.
+const rewritableHeldFile = (
+  serverFilePath: string | null | undefined,
+  basePath: string,
+  heldFile: HeldFile | null,
+): HeldFile | null => {
+  if (!heldFile?.isUntouched) {
+    return null;
+  }
+
+  return isHeldFileTarget(serverFilePath, basePath, heldFile) ? heldFile : null;
+};
+
 // `overwrite` must not replace the user's edit. Compared by file identity, so a
 // different spelling of the same file is caught too.
 const wouldOverwriteEdit = (
@@ -871,6 +884,51 @@ const trackHeldFile = (
   writtenState.set(recordUuid, state);
 
   return state;
+};
+
+// The record was edited on the server after an earlier run wrote it here:
+// rewrite that same file rather than applying the conflict strategy to it.
+const rewriteHeldFile = (
+  heldFile: HeldFile,
+  record: Record,
+  content: string,
+  outputDirectory: string,
+  conflictStrategy: ConflictStrategy,
+  seenSlugs: Map<string, string>,
+  writtenState: Map<string, WrittenRecordState>,
+  droppedServerChanges: Set<string>,
+): string => {
+  seenSlugs.set(pathKey(heldFile.path), record.uuid);
+  const writtenPath = reuseWrittenFile(
+    trackHeldFile(writtenState, record.uuid, heldFile, outputDirectory),
+    content,
+    conflictStrategy,
+    record.uuid,
+    writtenState,
+    droppedServerChanges,
+  );
+  warnIfLegacyFilePath(record, writtenPath);
+
+  return writtenPath;
+};
+
+const resolveWriteStrategy = (
+  conflictStrategy: ConflictStrategy,
+  basePath: string,
+  recordUuid: string,
+  seenSlugs: Map<string, string>,
+  heldFile: HeldFile | null,
+): ConflictStrategy => {
+  if (wouldOverwriteEdit(conflictStrategy, basePath, heldFile)) {
+    return "suffix";
+  }
+
+  return resolveStrategyForSlug(
+    conflictStrategy,
+    basePath,
+    recordUuid,
+    seenSlugs,
+  );
 };
 
 // Batch-wide precondition for writing: the output directory must be configured
@@ -965,41 +1023,30 @@ export const writeMarkdown = (
   const basePath = resolveBasePath(outputDirectory, relativePath);
   const heldFile = findHeldFile(outputDirectory, ledgerEntry);
 
-  // The record was edited on the server after an earlier run wrote it here:
-  // rewrite that same file rather than applying the conflict strategy to it.
-  if (
-    heldFile?.isUntouched &&
-    isHeldFileTarget(record.filePath, basePath, heldFile)
-  ) {
-    seenSlugs.set(pathKey(heldFile.path), record.uuid);
+  const rewritable = rewritableHeldFile(record.filePath, basePath, heldFile);
 
-    const reusedPath = reuseWrittenFile(
-      trackHeldFile(writtenState, record.uuid, heldFile, outputDirectory),
+  if (rewritable) {
+    return rewriteHeldFile(
+      rewritable,
+      record,
       content,
+      outputDirectory,
       conflictStrategy,
-      record.uuid,
+      seenSlugs,
       writtenState,
       droppedServerChanges,
     );
-    warnIfLegacyFilePath(record, reusedPath);
-
-    return reusedPath;
   }
 
   ensureParentDirectory(outputDirectory, basePath);
 
-  const effectiveStrategy = wouldOverwriteEdit(
+  const effectiveStrategy = resolveWriteStrategy(
     conflictStrategy,
     basePath,
+    record.uuid,
+    seenSlugs,
     heldFile,
-  )
-    ? "suffix"
-    : resolveStrategyForSlug(
-        conflictStrategy,
-        basePath,
-        record.uuid,
-        seenSlugs,
-      );
+  );
   const writer =
     STRATEGY_WRITERS.get(effectiveStrategy) ?? writeToFirstAvailablePath;
 
@@ -1175,13 +1222,11 @@ const planRecordWrite = (
   const heldFile = findHeldFile(outputDirectory, ledgerEntry);
 
   // An earlier record in the batch that claimed the file will have replaced it.
-  if (
-    heldFile?.isUntouched &&
-    isHeldFileTarget(record.filePath, basePath, heldFile) &&
-    !plannedPaths.has(pathKey(heldFile.path))
-  ) {
-    plannedPaths.add(pathKey(heldFile.path));
-    return { record, path: heldFile.path, action: "overwrite" };
+  const rewritable = rewritableHeldFile(record.filePath, basePath, heldFile);
+
+  if (rewritable && !plannedPaths.has(pathKey(rewritable.path))) {
+    plannedPaths.add(pathKey(rewritable.path));
+    return { record, path: rewritable.path, action: "overwrite" };
   }
 
   const baseTaken = plannedPaths.has(baseKey) || existsSync(basePath);
@@ -1224,7 +1269,7 @@ const planRecordWrite = (
 export const buildWritePreview = (
   records: Record[],
   conflictStrategy: ConflictStrategy = DEFAULT_CONFLICT_STRATEGY,
-  ledgerEntries: { [uuid: string]: LedgerEntry } = {},
+  ledgerEntries: ReadonlyMap<string, LedgerEntry> = new Map(),
 ): WritePreview[] => {
   const outputDirectory = requireOutputDirectory();
   const plannedPaths = new Set<string>();
@@ -1235,7 +1280,7 @@ export const buildWritePreview = (
       conflictStrategy,
       outputDirectory,
       plannedPaths,
-      ledgerEntries[record.uuid],
+      ledgerEntries.get(record.uuid),
     ),
   );
 };
