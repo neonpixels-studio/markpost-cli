@@ -55,7 +55,10 @@ vi.mock("#src/libs/markdown.js", () => ({
   // written path through so the settle/report orchestration can be asserted.
   toVaultRelativePath: vi.fn((path: string) => path),
 }));
-vi.mock("#src/libs/settings.js", () => ({ fetchSettings: vi.fn() }));
+vi.mock("#src/libs/settings.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#src/libs/settings.js")>()),
+  fetchSettings: vi.fn(),
+}));
 vi.mock("#src/libs/vault-root.js", () => ({
   resolveVaultRoot: vi.fn(() => "/resolved/vault"),
 }));

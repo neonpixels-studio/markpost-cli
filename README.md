@@ -141,6 +141,10 @@ markpost account settings:
   `autoDelete` off, written records are marked `synced` so later passes skip
   them), so the per-interval fetch cost tracks your outstanding backlog rather
   than growing with your full history.
+  If a later iteration cannot read your settings, syncing continues with the
+  last `autoSync`, `conflictStrategy` and `frontmatter` values it read. That
+  iteration deletes or marks nothing on the server. If the first read fails,
+  `markpost sync` runs once, with `suffix` and frontmatter on, and exits.
 - **`autoDelete`** — when on (markpost's default), records written locally are
   deleted from the server after a successful write; when off, they stay on the
   server. If a delete fails, the record is retried on the next `autoSync`

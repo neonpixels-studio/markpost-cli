@@ -3,6 +3,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -181,6 +182,7 @@ describe("writeMarkdown", () => {
     // file's on-disk bytes, and clearAllMocks alone would leave that return
     // value in place for later tests.
     vi.mocked(readFileSync).mockReset();
+    vi.mocked(realpathSync).mockImplementation((path) => String(path));
     vi.mocked(slugify).mockImplementation(actualSlugify);
     vi.mocked(config.get).mockReturnValue(undefined);
   });
@@ -1084,6 +1086,62 @@ describe("writeMarkdown", () => {
         expect.anything(),
         expect.anything(),
       );
+    });
+
+    it("reuses a file written into a subfolder by the record's filePath", () => {
+      mockWriteFileSyncRejectingExistingPaths();
+      const filedRecord: Record = {
+        ...mockRecord,
+        filePath: "incoming/hello.md",
+      };
+      const writtenState = new Map<string, WrittenRecordState>();
+      const writePass = () =>
+        writeMarkdown(filedRecord, "suffix", new Map(), true, writtenState);
+
+      const paths = [writePass(), writePass(), writePass()];
+
+      const filedPath = resolve(outputDirectory, "incoming/hello.md");
+      expect(paths).toEqual([filedPath, filedPath, filedPath]);
+    });
+
+    it("writes afresh when the output directory moves to a parent folder", () => {
+      mockWriteFileSyncRejectingExistingPaths();
+      const writtenState = new Map<string, WrittenRecordState>();
+      const writePass = () =>
+        writeMarkdown(mockRecord, "suffix", new Map(), true, writtenState);
+      const innerDirectory = resolve(outputDirectory, "inbox");
+
+      delete process.env.OUTPUT_DIRECTORY;
+      vi.mocked(config.get).mockReturnValue(innerDirectory);
+      const firstPath = writePass();
+      vi.mocked(config.get).mockReturnValue(outputDirectory);
+      const secondPath = writePass();
+
+      expect(firstPath).toBe(resolve(innerDirectory, "test-title.md"));
+      expect(secondPath).toBe(resolve(outputDirectory, "test-title.md"));
+    });
+
+    it("refuses to reuse a subfolder file once its folder links out of the vault", () => {
+      mockWriteFileSyncRejectingExistingPaths();
+      const filedRecord: Record = {
+        ...mockRecord,
+        filePath: "incoming/hello.md",
+      };
+      const writtenState = new Map<string, WrittenRecordState>();
+      const writePass = () =>
+        writeMarkdown(filedRecord, "overwrite", new Map(), true, writtenState);
+      const linkedFolder = resolve(outputDirectory, "incoming");
+
+      writePass();
+      vi.mocked(writeFileSync).mockClear();
+      vi.mocked(rmSync).mockClear();
+      vi.mocked(realpathSync).mockImplementation((path) =>
+        path === linkedFolder ? resolve("/elsewhere") : String(path),
+      );
+
+      expect(writePass).toThrow(FilePathViolationError);
+      expect(rmSync).not.toHaveBeenCalled();
+      expect(writeFileSync).not.toHaveBeenCalled();
     });
 
     it("does not rewrite a suffix-strategy file on reuse, so a vault edit between passes survives", () => {

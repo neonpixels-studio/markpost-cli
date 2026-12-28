@@ -25,7 +25,12 @@ import {
   WrittenRecordState,
 } from "#src/libs/markdown.js";
 import { installBrokenPipeHandler } from "#src/libs/broken-pipe.js";
-import { fetchSettings, SettingsReadResult } from "#src/libs/settings.js";
+import {
+  fetchSettings,
+  resolveSyncSettings,
+  ResolvedSyncSettings,
+  SettingsReadResult,
+} from "#src/libs/settings.js";
 import { ApiDeleteMeta } from "#src/types/api.types.js";
 import { runPushCommand, USAGE as PUSH_USAGE } from "#src/commands/push.js";
 import { runGetCommand, USAGE as GET_USAGE } from "#src/commands/get.js";
@@ -112,13 +117,7 @@ import {
   SyncShutdown,
 } from "#src/libs/sync-signals.js";
 import { Record } from "#src/types/records.types.js";
-import {
-  ConflictStrategy,
-  normalizeAutoDelete,
-  normalizeAutoSync,
-  normalizeConflictStrategy,
-  normalizeFrontmatterEnabled,
-} from "#src/types/settings.types.js";
+import { ConflictStrategy } from "#src/types/settings.types.js";
 
 type Spinner = ReturnType<typeof yoctoSpinner>;
 
@@ -145,6 +144,33 @@ const processSeenSlugs = new Map<string, string>();
 // separate single-pass invocations starts empty each time — the same limitation
 // processSeenSlugs carries.
 const processWrittenState = new Map<string, WrittenRecordState>();
+
+// The last settings read that succeeded in this process. A later failed read
+// falls back to it, so it neither ends a running autoSync loop nor writes files
+// differently from the passes before it. Stays failed until a read succeeds, so
+// a failed first read never starts a loop.
+let lastSettingsRead: SettingsReadResult = { ok: false };
+
+// autoDelete is never carried over from an earlier read: a delete can't be undone.
+function resolvePassSettings(result: SettingsReadResult): ResolvedSyncSettings {
+  if (result.ok) {
+    lastSettingsRead = result;
+    return resolveSyncSettings(result);
+  }
+
+  return { ...resolveSyncSettings(lastSettingsRead), autoDelete: false };
+}
+
+function reportSettingsReadFailure(syncContinues: boolean): void {
+  const nextStep = syncContinues
+    ? "this pass. Syncing continues unless this pass hits a permanent error."
+    : "this run. Re-run once settings are reachable.";
+  console.log(
+    chalk.yellow(
+      `Could not read settings — writing records but skipping the auto-delete ${nextStep}`,
+    ),
+  );
+}
 
 // A uuid left in the written-state map from an earlier pass means that pass's
 // server-side settle (mark-synced or delete) was ambiguous or failed outright,
@@ -1387,8 +1413,10 @@ async function runDefaultSync({
     markStarted(summary);
 
     // Read settings up front so both write and delete honor the user's
-    // markpost preferences. A failed read (`ok: false`) still writes (suffix
-    // is the safe non-destructive default) but never auto-deletes — deleting
+    // markpost preferences. A failed read (`ok: false`) still writes (with the
+    // preferences of the last good read in this process, `overwrite` included,
+    // or the non-destructive suffix default when there was none) but never
+    // auto-deletes — deleting
     // server records is irreversible, so an unknown state must not fall
     // through to "delete". A successful read with no saved row (`settings:
     // null`) is a real account default, so it uses markpost's defaults
@@ -1411,34 +1439,15 @@ async function runDefaultSync({
         return { ok: false };
       },
     );
-    const settings = settingsResult.ok ? settingsResult.settings : null;
-    const conflictStrategy = normalizeConflictStrategy(
-      settings?.conflictStrategy,
-    );
-    const autoDelete = settingsResult.ok
-      ? normalizeAutoDelete(settings?.autoDelete)
-      : false;
-    // A failed settings read leaves autoSync off: without confirmed settings
-    // we don't spin up a self-scheduling daemon (mirrors the conservative
-    // autoDelete above). Frontmatter defaults to on — the safe,
-    // non-destructive default, matching how conflictStrategy falls back.
+    const passSettings = resolvePassSettings(settingsResult);
+    const { conflictStrategy, autoDelete, includeFrontmatter } = passSettings;
     // A dry run never self-schedules, so it is treated like `once` here: every
     // early return below (empty queue, fetch failure, empty partial) would
     // otherwise hand `autoSync` back to the scheduler and loop the preview.
-    autoSync =
-      settingsResult.ok && !once && !dryRun
-        ? normalizeAutoSync(settings?.autoSync)
-        : false;
-    const includeFrontmatter = settingsResult.ok
-      ? normalizeFrontmatterEnabled(settings?.frontmatter)
-      : true;
+    autoSync = !once && !dryRun && passSettings.autoSync;
 
     if (!settingsResult.ok) {
-      console.log(
-        chalk.yellow(
-          "Could not read settings — writing records but skipping the auto-delete this run. Re-run once settings are reachable.",
-        ),
-      );
+      reportSettingsReadFailure(autoSync);
     }
 
     // Fetch records. Scope the sync to pending only: markpost returns every
@@ -1586,10 +1595,10 @@ async function runDefaultSync({
     // setting is autoDelete on would have these records flipped to `synced`,
     // and the next pending-only fetch would never see them again, so the
     // deferred delete the warning above promises could never happen. Skipping
-    // the mark risks re-writing these records as fresh `-2`/`-3` files on every
-    // run until settings are readable again (bounded by the non-destructive
-    // suffix default), which we warn about explicitly below — the lesser,
-    // recoverable evil versus a permanent strand.
+    // the mark risks writing these records again on every fresh run until
+    // settings are readable (with the suffix default, as `-2`/`-3` files), which
+    // we warn about explicitly below — the lesser, recoverable evil versus a
+    // permanent strand.
     if (!settingsResult.ok) {
       console.log(
         chalk.yellow(
