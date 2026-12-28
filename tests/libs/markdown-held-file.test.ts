@@ -213,6 +213,19 @@ describe.each(PLATFORMS)(
         expect(textAt(at(NOTE_PATH))).toBe(USER_TEXT);
       });
 
+      it("warns that a legacy server path is being replaced", () => {
+        put(at(NOTE_PATH), OLD_TEXT);
+        const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+        const edited = { ...record, filePath: at(NOTE_PATH) };
+
+        sync(strategy, entryFor(), { edited });
+
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("legacy server file path"),
+        );
+        warn.mockRestore();
+      });
+
       it("writes the server path again when the file was deleted", () => {
         expect(sync(strategy, entryFor())).toBe(at(NOTE_PATH));
         expect([...disk.files.keys()]).toEqual([at(NOTE_PATH)]);

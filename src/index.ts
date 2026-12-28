@@ -1022,19 +1022,19 @@ function currentVaultRoot(): string | undefined {
   }
 }
 
-// Persists which vault file each mark-synced record landed in (the
-// written-state map is process-memory only), so `markpost records deletions`
-// can later remove exactly the files this CLI wrote. Only mark-synced records
-// qualify: a record the CLI itself deleted (autoDelete) also leaves a server
+// Persists which vault file each record landed in (the written-state map is
+// process-memory only), so a later edit rewrites that file and `markpost records
+// deletions` can remove exactly the files this CLI wrote. Only mark-synced
+// records, and rewrites of records already in the ledger, qualify: a record the CLI itself deleted (autoDelete) also leaves a server
 // tombstone, and must never be pruned. A ledger failure warns instead of
 // failing a sync whose real work already succeeded.
-function rememberSettledFiles(
+function rememberWrittenFiles(
   writtenState: Map<string, WrittenRecordState>,
-  settled: WrittenRecord[],
+  records: WrittenRecord[],
 ): void {
   const entries: { [uuid: string]: LedgerEntry } = {};
 
-  for (const { record } of settled) {
+  for (const { record } of records) {
     const state = writtenState.get(record.uuid);
 
     if (!state) {
@@ -1172,7 +1172,7 @@ async function markWrittenRecordsSynced(
 
   recordMarkedSynced(summary, settled);
   recordUnsettled(summary, pending);
-  rememberSettledFiles(writtenState, settled);
+  rememberWrittenFiles(writtenState, settled);
   forgetSettledRecords(
     writtenState,
     settled.map(({ record }) => record.uuid),
@@ -1592,6 +1592,7 @@ async function runDefaultSync({
     // here into the outer catch and is reported once, before the per-record
     // loop — so a systemic error can't masquerade as N per-record failures.
     ensureOutputDirectory();
+    const writePlanInputs = readWritePlanInputs(conflictStrategy);
     const {
       written: writtenRecords,
       failed: failedRecords,
@@ -1599,10 +1600,18 @@ async function runDefaultSync({
       droppedServerChangeUuids,
     } = writeRecords(
       allRecords,
-      readWritePlanInputs(conflictStrategy),
+      writePlanInputs,
       includeFrontmatter,
       processSeenSlugs,
       processWrittenState,
+    );
+    // A record already in the ledger is updated now, not at mark-synced: if that
+    // step fails, the next run would take this write for a user's edit.
+    rememberWrittenFiles(
+      processWrittenState,
+      writtenRecords.filter(({ record }) =>
+        Object.hasOwn(writePlanInputs.ledgerEntries, record.uuid),
+      ),
     );
     recordWritePhase(summary, {
       written: writtenRecords,

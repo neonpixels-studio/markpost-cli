@@ -5118,7 +5118,13 @@ describe("index", () => {
   describe("written-files ledger passed to the write", () => {
     const heldEntry = { path: "test-title.md", contentHash: "hash" };
 
-    const runOverwriteSync = async (): Promise<void> => {
+    const runOverwriteSync = async ({
+      outcome = MARK_SYNCED,
+      beforeRun = () => {},
+    }: {
+      outcome?: MarkSyncedOutcome;
+      beforeRun?: () => void;
+    } = {}): Promise<void> => {
       const { fetchAllRecords, markRecordsSynced } =
         await import("#src/libs/records.js");
       const { fetchSettings } = await import("#src/libs/settings.js");
@@ -5135,9 +5141,8 @@ describe("index", () => {
         partial: false,
       });
       vi.mocked(writeMarkdown).mockReturnValue("/mock/output/test-title.md");
-      vi.mocked(markRecordsSynced).mockImplementation(
-        markResultAll(MARK_SYNCED),
-      );
+      vi.mocked(markRecordsSynced).mockImplementation(markResultAll(outcome));
+      beforeRun();
 
       await import("#src/index.js");
     };
@@ -5154,6 +5159,37 @@ describe("index", () => {
       const [call] = vi.mocked(writeMarkdown).mock.calls;
       expect(call[1]).toBe("overwrite");
       expect(call[6]).toEqual(heldEntry);
+    });
+
+    it("saves a held record's new hash even when mark-synced fails", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      const { markRecordsSynced } = await import("#src/libs/records.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: "/mock/output/test-title.md",
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return "/mock/output/test-title.md";
+          });
+        },
+      });
+
+      expect(markRecordsSynced).toHaveBeenCalled();
+      expect(recordLedgerEntries).toHaveBeenCalledWith({
+        [mockRecord.uuid]: expect.objectContaining({
+          contentHash: "new-hash",
+        }),
+      });
     });
 
     it("warns and writes with suffix instead of overwrite when the ledger cannot be read", async () => {

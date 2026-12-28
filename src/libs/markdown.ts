@@ -647,8 +647,8 @@ const serverChangedWhileLocalUntouched = (
 // — the server changed (the freshly rendered document no longer matches the
 // baseline) AND the local file was edited (the on-disk bytes no longer match the
 // baseline) — so the caller can warn and defer the server-side delete rather than
-// lose the revision. `overwrite` never reaches this branch (it always rewrites),
-// and neither a server-unchanged nor a locally-untouched reuse is a drop.
+// lose the revision. `overwrite` only gets here for a held record
+// (keepsLocalEdits), since it rewrites every other one, and neither a server-unchanged nor a locally-untouched reuse is a drop.
 const serverChangeDroppedForLocalEdit = (
   reusableState: WrittenRecordState,
   renderedContent: string,
@@ -935,7 +935,8 @@ export const writeMarkdown = (
   // alike. reuseWrittenFile keeps the file as-is under suffix/skip (so a vault
   // edit between passes survives) except when the server content changed while
   // the local file stayed untouched — the case where keeping pass-one content
-  // would strand the new version (issue #102); overwrite always refreshes.
+  // would strand the new version (issue #102); overwrite always refreshes, unless
+  // the record is held by the ledger (keepsLocalEdits).
   const reusableState = resolveReusableWrittenState(
     outputDirectory,
     record.uuid,
@@ -972,7 +973,7 @@ export const writeMarkdown = (
   ) {
     seenSlugs.set(pathKey(heldFile.path), record.uuid);
 
-    return reuseWrittenFile(
+    const reusedPath = reuseWrittenFile(
       trackHeldFile(writtenState, record.uuid, heldFile, outputDirectory),
       content,
       conflictStrategy,
@@ -980,6 +981,9 @@ export const writeMarkdown = (
       writtenState,
       droppedServerChanges,
     );
+    warnIfLegacyFilePath(record, reusedPath);
+
+    return reusedPath;
   }
 
   ensureParentDirectory(outputDirectory, basePath);
