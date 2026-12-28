@@ -24,11 +24,27 @@ import {
 } from "#src/libs/stdin.js";
 import { findVaultPlacement } from "#src/libs/vault-placement.js";
 import { forgetLedgerEntriesAtPath } from "#src/libs/vault-ledger.js";
+import { hasJsonFlag, JSON_FLAG } from "#src/libs/output.js";
+import { routeConsoleLogToStderr } from "#src/libs/sync-summary.js";
+import {
+  createPushSummary,
+  markStarted,
+  printPushSummary,
+  recordDryRun,
+  recordError,
+  recordFailed,
+  recordPlanned,
+  recordPushed,
+  recordSending,
+  recordThrown,
+  recordUnresolved,
+} from "#src/libs/push-summary.js";
+import type { PushSummary } from "#src/libs/push-summary.js";
 import type { VaultPlacement } from "#src/libs/vault-placement.js";
 import type { ReadInput, ParsedNote } from "#src/libs/stdin.js";
 
-export const USAGE = `Usage: markpost push [--dry-run] <path...>
-       markpost push [--dry-run] -
+export const USAGE = `Usage: markpost push [--dry-run] [--json] <path...>
+       markpost push [--dry-run] [--json] -
 
   path       One or more markdown files, directories (recursed for .md files),
              or glob patterns to create records from. A file inside the
@@ -39,12 +55,19 @@ export const USAGE = `Usage: markpost push [--dry-run] <path...>
              Frontmatter and tags are handled as for a file. Use it at most once
              and not alongside other paths (\`--\` makes a literal "-" file)
   --dry-run  Preview the resolved files (and any missing/unreadable inputs)
-             without creating any records`;
+             without creating any records
+  --json     Print one JSON summary object on stdout with the uuid of each
+             pushed file and the paths that were not pushed; everything else
+             goes to stderr. Exit codes are unchanged`;
 
 // Preview flag: resolve the inputs and print the exact push plan without
 // creating any server records. Named so the parse check and usage text share
 // the one literal, mirroring sync's --dry-run.
 const DRY_RUN_FLAG = "--dry-run";
+
+const NO_FILES_MESSAGE = "No markdown files to push.";
+
+const PUSH_FLAGS = new Set([DRY_RUN_FLAG, JSON_FLAG]);
 
 const MS_PER_SECOND = 1000;
 
@@ -61,6 +84,7 @@ const OPTIONS_END = "--";
 // markpost answers 409 when another record already uses the file path sent.
 const CONFLICT_STATUS_CODE = 409;
 
+// `uuid` is set on a pushed file, `error` on a failed one.
 // `systemicError` is set only when this file failed for a reason that will
 // recur for every other file (auth/5xx). Carrying it on the result rather than
 // throwing lets `pushFiles` decide to abort with a flat check instead of a
@@ -68,6 +92,8 @@ const CONFLICT_STATUS_CODE = 409;
 interface PushResult {
   filePath: string;
   pushed: boolean;
+  uuid?: string;
+  error?: string;
   systemicError?: ApiRequestError;
 }
 
@@ -216,10 +242,9 @@ const pushFile = async ({
 
     if (!record) {
       releaseFromLedger(placement);
-      console.error(
-        chalk.redBright(sanitizeForTerminal(`Failed to push "${filePath}".`)),
-      );
-      return { filePath, pushed: false };
+      const message = `Failed to push "${filePath}".`;
+      console.error(chalk.redBright(sanitizeForTerminal(message)));
+      return { filePath, pushed: false, error: message };
     }
 
     // record.title/uuid come from the API response (untrusted, see terminal.ts),
@@ -233,7 +258,7 @@ const pushFile = async ({
     );
     releaseFromLedger(placement);
     warnIfPathUnstorable(filePath, placement);
-    return { filePath, pushed: true };
+    return { filePath, pushed: true, uuid: record.uuid };
   } catch (error) {
     if (mayHaveCreatedRecord(error)) {
       releaseFromLedger(placement);
@@ -249,15 +274,17 @@ const pushFile = async ({
     // for every other file, so hand it back for the batch to abort on rather
     // than logging it as a per-file failure and pressing on.
     if (isSystemicApiFailure(error)) {
-      return { filePath, pushed: false, systemicError: error };
+      return {
+        filePath,
+        pushed: false,
+        error: describeSystemicFailure(error),
+        systemicError: error,
+      };
     }
 
-    console.error(
-      chalk.redBright(
-        sanitizeForTerminal(describePushFailure(filePath, error, placement)),
-      ),
-    );
-    return { filePath, pushed: false };
+    const message = describePushFailure(filePath, error, placement);
+    console.error(chalk.redBright(sanitizeForTerminal(message)));
+    return { filePath, pushed: false, error: message };
   }
 };
 
@@ -359,19 +386,41 @@ const buildAbort = (
   };
 };
 
+const recordResult = (
+  summary: PushSummary,
+  { filePath, pushed, uuid, error = "" }: PushResult,
+): void => {
+  if (pushed) {
+    recordPushed(summary, { uuid, path: filePath });
+    return;
+  }
+
+  recordFailed(summary, { path: filePath, error });
+};
+
 // Push each file in turn rather than in parallel: a bulk import can be large
 // and sequential requests keep the output ordered and the server unhammered.
 // A systemic failure stops the run immediately — the remaining files would all
 // hit the same wall, so firing those requests only wastes time and hammers a
 // server that's already failing (or rejecting an expired token). A rate limit
 // does that only once its retries are spent.
-const pushFiles = async (targets: PushTarget[]): Promise<PushRun> => {
+const pushFiles = async (
+  targets: PushTarget[],
+  summary: PushSummary,
+): Promise<PushRun> => {
+  recordPlanned(
+    summary,
+    targets.map((target) => target.filePath),
+  );
+
   const results: PushResult[] = [];
   const total = targets.length;
 
   for (const [index, target] of targets.entries()) {
+    recordSending(summary, target.filePath);
     const result = await pushWithRateLimitRetry(readingOnce(target));
     results.push(result);
+    recordResult(summary, result);
 
     if (result.systemicError) {
       const unattempted = targets.slice(index + 1);
@@ -443,7 +492,11 @@ const reportNotPushed = (filePaths: string[]): void => {
   });
 };
 
-const reportSummary = (run: PushRun, unresolvedCount: number): void => {
+const reportSummary = (
+  run: PushRun,
+  unresolvedCount: number,
+  summary: PushSummary,
+): void => {
   const { results, abort, total } = run;
   const succeeded = results.filter((result) => result.pushed).length;
   const failed = results.length - succeeded;
@@ -454,6 +507,7 @@ const reportSummary = (run: PushRun, unresolvedCount: number): void => {
     // abort.filePath and abort.reason (a server-classified failure) are both
     // untrusted, so sanitize the composed line like the per-file output above.
     console.error(chalk.redBright(sanitizeForTerminal(abortLine(abort))));
+    recordError(summary, abortLine(abort));
     reportNotPushed(abort.notPushed);
   }
 
@@ -503,131 +557,180 @@ const reportStdinDryRun = (note: ParsedNote): void => {
 
 const pushStdin = async (
   readInput: ReadInput,
-  dryRun: boolean,
+  summary: PushSummary,
 ): Promise<void> => {
-  if (!dryRun && !(await checkConfig())) {
+  const { dryRun, json } = summary;
+
+  if (!dryRun && !(await checkConfig(json))) {
     return;
   }
+
+  markStarted(summary);
 
   const note = parseStdinNote(await readInput());
 
   if (dryRun) {
     warnIfTagsLineUnparseable(STDIN_LABEL, note.tagsLineUnparseable);
     reportStdinDryRun(note);
+    recordDryRun(summary, [STDIN_LABEL]);
     return;
   }
 
-  const run = await pushFiles([
-    { filePath: STDIN_LABEL, load: () => note, locate: () => null },
-  ]);
-  reportSummary(run, 0);
+  const run = await pushFiles(
+    [{ filePath: STDIN_LABEL, load: () => note, locate: () => null }],
+    summary,
+  );
+  reportSummary(run, 0, summary);
+};
+
+const pushPaths = async (
+  paths: string[],
+  summary: PushSummary,
+): Promise<void> => {
+  const { dryRun, json } = summary;
+
+  // A dry run makes no network calls, so it doesn't need a configured token or
+  // output directory — let a user confirm which files a glob matches before
+  // setting up auth. The real push still requires config.
+  if (!dryRun && !(await checkConfig(json))) {
+    return;
+  }
+
+  markStarted(summary);
+
+  const { files, missing, skipped } = resolveMarkdownInputs(paths);
+
+  // Sanitize both unresolved-input lines: a `skipped` path is discovered by
+  // walking a directory (resolveMarkdownInputs), so it can carry a filename
+  // the user never typed and doesn't control — an escape sequence in that name
+  // must not reach the terminal live. `missing` echoes a user-typed glob (lower
+  // risk), but keeping both branches identical stops a reader having to work
+  // out which one is trusted.
+  for (const input of missing) {
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(`No markdown files found for "${input}".`),
+      ),
+    );
+  }
+
+  for (const path of skipped) {
+    console.error(
+      chalk.redBright(
+        sanitizeForTerminal(`Skipped unreadable path "${path}".`),
+      ),
+    );
+  }
+
+  recordUnresolved(summary, { missing, unreadable: skipped });
+
+  if (files.length === 0) {
+    console.error(chalk.redBright(NO_FILES_MESSAGE));
+    recordError(summary, NO_FILES_MESSAGE);
+    process.exitCode = 1;
+    return;
+  }
+
+  const unresolvedCount = missing.length + skipped.length;
+
+  // A dry run stops before any createRecord call: report the resolved plan
+  // (which sets its own failure exit code for unresolved inputs) and return.
+  if (dryRun) {
+    reportPushDryRun(files, unresolvedCount);
+    recordDryRun(summary, files);
+    return;
+  }
+
+  const run = await pushFiles(files.map(fileTarget), summary);
+  reportSummary(run, unresolvedCount, summary);
+};
+
+// Split on the first `--`: args before it are flag-checked, args after it
+// are literal paths (so a dash-leading filename stays pushable). The
+// separator itself belongs to neither slice.
+const splitArguments = (
+  args: string[],
+): { optionArgs: string[]; literalPaths: string[] } => {
+  const separatorIndex = args.indexOf(OPTIONS_END);
+
+  if (separatorIndex === -1) {
+    return { optionArgs: args, literalPaths: [] };
+  }
+
+  return {
+    optionArgs: args.slice(0, separatorIndex),
+    literalPaths: args.slice(separatorIndex + 1),
+  };
 };
 
 export const runPushCommand = async (
   args: string[],
   readInput: ReadInput = readStdinText,
 ): Promise<void> => {
+  const { optionArgs, literalPaths } = splitArguments(args);
+
+  const summary = createPushSummary({
+    dryRun: args.includes(DRY_RUN_FLAG),
+    json: hasJsonFlag(optionArgs),
+  });
+  const { json } = summary;
+
+  if (json) {
+    // Stdout carries the document and nothing else.
+    routeConsoleLogToStderr();
+  }
+
   try {
-    const dryRun = args.includes(DRY_RUN_FLAG);
-
-    // Split on the first `--`: args before it are flag-checked, args after it
-    // are literal paths (so a dash-leading filename stays pushable). The
-    // separator itself belongs to neither slice.
-    const separatorIndex = args.indexOf(OPTIONS_END);
-    const optionArgs =
-      separatorIndex === -1 ? args : args.slice(0, separatorIndex);
-    const literalPaths =
-      separatorIndex === -1 ? [] : args.slice(separatorIndex + 1);
-
     // Reject a stray or mistyped flag (`--dryrun`, `--dry-run=1`) rather than
     // letting it fall through as a bogus path: push creates server records, so a
     // fat-fingered --dry-run must fail loud, never silently run the real push
     // when the user asked for a preview — the guard sync gives its one
     // destructive command.
     const unexpectedFlags = optionArgs.filter(
-      (arg) => arg.startsWith(FLAG_PREFIX) && arg !== DRY_RUN_FLAG,
+      (arg) => arg.startsWith(FLAG_PREFIX) && !PUSH_FLAGS.has(arg),
     );
 
     if (unexpectedFlags.length > 0) {
       failWithUsage(
         `Unexpected arguments: ${unexpectedFlags.join(" ")}`,
         USAGE,
+        json,
       );
       return;
     }
 
     const paths = [
-      ...optionArgs.filter((arg) => arg.length > 0 && arg !== DRY_RUN_FLAG),
+      ...optionArgs.filter((arg) => arg.length > 0 && !PUSH_FLAGS.has(arg)),
       ...literalPaths.filter((arg) => arg.length > 0),
     ];
 
     if (paths.length === 0) {
-      failWithUsage("No path given.", USAGE);
+      failWithUsage("No path given.", USAGE, json);
       return;
     }
 
     const stdinProblem = validateStdinUsage(optionArgs, paths);
 
     if (stdinProblem) {
-      failWithUsage(stdinProblem, USAGE);
+      failWithUsage(stdinProblem, USAGE, json);
       return;
     }
 
     if (optionArgs.includes(STDIN_ARGUMENT)) {
-      await pushStdin(readInput, dryRun);
+      await pushStdin(readInput, summary);
       return;
     }
 
-    // A dry run makes no network calls, so it doesn't need a configured token or
-    // output directory — let a user confirm which files a glob matches before
-    // setting up auth. The real push still requires config.
-    if (!dryRun && !(await checkConfig())) {
-      return;
-    }
-
-    const { files, missing, skipped } = resolveMarkdownInputs(paths);
-
-    // Sanitize both unresolved-input lines: a `skipped` path is discovered by
-    // walking a directory (resolveMarkdownInputs), so it can carry a filename
-    // the user never typed and doesn't control — an escape sequence in that name
-    // must not reach the terminal live. `missing` echoes a user-typed glob (lower
-    // risk), but keeping both branches identical stops a reader having to work
-    // out which one is trusted.
-    for (const input of missing) {
-      console.error(
-        chalk.redBright(
-          sanitizeForTerminal(`No markdown files found for "${input}".`),
-        ),
-      );
-    }
-
-    for (const path of skipped) {
-      console.error(
-        chalk.redBright(
-          sanitizeForTerminal(`Skipped unreadable path "${path}".`),
-        ),
-      );
-    }
-
-    if (files.length === 0) {
-      console.error(chalk.redBright("No markdown files to push."));
-      process.exitCode = 1;
-      return;
-    }
-
-    const unresolvedCount = missing.length + skipped.length;
-
-    // A dry run stops before any createRecord call: report the resolved plan
-    // (which sets its own failure exit code for unresolved inputs) and return.
-    if (dryRun) {
-      reportPushDryRun(files, unresolvedCount);
-      return;
-    }
-
-    const run = await pushFiles(files.map(fileTarget));
-    reportSummary(run, unresolvedCount);
+    await pushPaths(paths, summary);
   } catch (error) {
-    console.error(chalk.redBright(toMessage(error)));
+    // Before the start, `--json` owes stderr the failure object and no prose.
+    if (summary.started || !summary.json) {
+      console.error(chalk.redBright(toMessage(error)));
+    }
+
     process.exitCode = 1;
+    recordThrown(summary, error);
+  } finally {
+    printPushSummary(summary, Number(process.exitCode ?? 0));
   }
 };
