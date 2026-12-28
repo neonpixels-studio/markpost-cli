@@ -288,6 +288,17 @@ describe.each(PLATFORMS)(
         expect(textAt(at("note.md"))).toContain("new body");
       });
 
+      it("previews a copy when an earlier record claims the file first", () => {
+        put(at(NOTE_PATH), OLD_TEXT);
+        const first = { ...record, uuid: "other", filePath: NOTE_PATH };
+
+        const previews = markdown.buildWritePreview([first, record], strategy, {
+          [record.uuid]: entryFor(),
+        });
+
+        expect(previews[1].path).not.toBe(previews[0].path);
+      });
+
       it("previews the same target the write lands on", () => {
         put(at(NOTE_PATH), OLD_TEXT);
         const preview = () =>

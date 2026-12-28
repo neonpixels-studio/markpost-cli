@@ -1022,10 +1022,25 @@ function currentVaultRoot(): string | undefined {
   }
 }
 
+// The writes that landed on the file the ledger already names. A new path (a
+// `-2` copy beside an edited file, or a moved note) waits for mark-synced: the
+// server still names the old path until then, so moving the entry early would
+// let `overwrite` replace the edited file on the next run.
+function rewrittenInPlace(
+  records: WrittenRecord[],
+  ledgerEntries: WritePlanInputs["ledgerEntries"],
+): WrittenRecord[] {
+  return records.filter(
+    ({ record, filePath }) =>
+      Object.hasOwn(ledgerEntries, record.uuid) &&
+      ledgerEntries[record.uuid].path === toVaultRelativePath(filePath),
+  );
+}
+
 // Persists which vault file each record landed in (the written-state map is
 // process-memory only), so a later edit rewrites that file and `markpost records
 // deletions` can remove exactly the files this CLI wrote. Only mark-synced
-// records, and rewrites of records already in the ledger, qualify: a record the CLI itself deleted (autoDelete) also leaves a server
+// records, and in-place rewrites of ledger files, qualify: a record the CLI itself deleted (autoDelete) also leaves a server
 // tombstone, and must never be pruned. A ledger failure warns instead of
 // failing a sync whose real work already succeeded.
 function rememberWrittenFiles(
@@ -1605,13 +1620,11 @@ async function runDefaultSync({
       processSeenSlugs,
       processWrittenState,
     );
-    // A record already in the ledger is updated now, not at mark-synced: if that
-    // step fails, the next run would take this write for a user's edit.
+    // Saved now, not at mark-synced: if that step fails, the next run would take
+    // this rewrite for a user's edit.
     rememberWrittenFiles(
       processWrittenState,
-      writtenRecords.filter(({ record }) =>
-        Object.hasOwn(writePlanInputs.ledgerEntries, record.uuid),
-      ),
+      rewrittenInPlace(writtenRecords, writePlanInputs.ledgerEntries),
     );
     recordWritePhase(summary, {
       written: writtenRecords,

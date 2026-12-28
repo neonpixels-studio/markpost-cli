@@ -5175,11 +5175,11 @@ describe("index", () => {
         beforeRun: () => {
           vi.mocked(writeMarkdown).mockImplementation((...args) => {
             args[4]?.set(mockRecord.uuid, {
-              path: "/mock/output/test-title.md",
+              path: heldEntry.path,
               outputDirectory: "/mock/output",
               contentHash: "new-hash",
             });
-            return "/mock/output/test-title.md";
+            return heldEntry.path;
           });
         },
       });
@@ -5190,6 +5190,31 @@ describe("index", () => {
           contentHash: "new-hash",
         }),
       });
+    });
+
+    it("leaves the entry on the edited file when a copy is not mark-synced", async () => {
+      const { getLedgerEntries, recordLedgerEntries } =
+        await import("#src/libs/vault-ledger.js");
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+      vi.mocked(getLedgerEntries).mockReturnValue({
+        [mockRecord.uuid]: heldEntry,
+      });
+
+      await runOverwriteSync({
+        outcome: MARK_FAILED,
+        beforeRun: () => {
+          vi.mocked(writeMarkdown).mockImplementation((...args) => {
+            args[4]?.set(mockRecord.uuid, {
+              path: "test-title-2.md",
+              outputDirectory: "/mock/output",
+              contentHash: "new-hash",
+            });
+            return "test-title-2.md";
+          });
+        },
+      });
+
+      expect(recordLedgerEntries).not.toHaveBeenCalled();
     });
 
     it("warns and writes with suffix instead of overwrite when the ledger cannot be read", async () => {

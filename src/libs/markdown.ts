@@ -1174,9 +1174,11 @@ const planRecordWrite = (
   const baseKey = pathKey(basePath);
   const heldFile = findHeldFile(outputDirectory, ledgerEntry);
 
+  // An earlier record in the batch that claimed the file will have replaced it.
   if (
     heldFile?.isUntouched &&
-    isHeldFileTarget(record.filePath, basePath, heldFile)
+    isHeldFileTarget(record.filePath, basePath, heldFile) &&
+    !plannedPaths.has(pathKey(heldFile.path))
   ) {
     plannedPaths.add(pathKey(heldFile.path));
     return { record, path: heldFile.path, action: "overwrite" };
