@@ -913,20 +913,21 @@ export const fetchRecord = async (
 };
 
 // The attributes `markpost records update` may edit via the single-record
-// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): title and/or
-// content. `syncedAt` is deliberately never part of this type — the endpoint
+// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): title, content
+// and/or tags (the whole list is replaced; `[]` clears it). `syncedAt` is deliberately never part of this type — the endpoint
 // rejects a client-supplied value with a 422 (mirroring the bulk endpoint's
 // own contract, see buildBulkRecordPayload above) and stamps it itself.
 export type UpdateRecordAttributes = {
   title?: string;
   content?: string;
+  tags?: string[];
 };
 
-// Edits an existing record's title/content. When the record was already
-// `synced`, the server requeues it to `pending` (and clears `syncedAt`) so the
-// next sync run rewrites the on-disk file with the new title/content
-// (markpost#306) — the returned record's `status` reflects that, which the
-// `records update` command reads to confirm the resync to the user.
+// Edits an existing record. The server may requeue an already `synced` record
+// to `pending` (and clear `syncedAt`) so the next sync run rewrites the on-disk
+// file (markpost#306); a tags-only edit does so only for a record with stored
+// frontmatter. The returned record's `status` is what the `records update`
+// command reports.
 export const updateRecord = async (
   uuid: string,
   attributes: UpdateRecordAttributes,
@@ -954,7 +955,7 @@ export const updateRecord = async (
     // Mirrors fetchRecord: any server rejection is re-thrown so the command
     // reports the real cause, including the server's detail for a per-record
     // 4xx (a 404 for a uuid that doesn't exist, a 422 for an invalid
-    // title/content), rather than the generic "Failed to update record" a
+    // title, content or tag), rather than the generic "Failed to update record" a
     // null return produces.
     if (error instanceof ApiRequestError) {
       throw error;

@@ -984,7 +984,7 @@ describe("runRecordsCommand", () => {
       expect(updateRecord).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(
         expect.stringContaining(
-          "Nothing to update: pass --title, --content and/or --content-file.",
+          "Nothing to update: pass --title, --content, --content-file, --tag and/or --clear-tags.",
         ),
       );
       expect(process.exitCode).toBe(1);
@@ -1348,6 +1348,145 @@ describe("runRecordsCommand", () => {
       });
     });
 
+    describe("tags", () => {
+      const runUpdate = async (...flags: string[]) => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        const { runRecordsCommand } = await import("#src/commands/records.js");
+
+        await runRecordsCommand(["update", "abc-123", ...flags]);
+
+        return vi.mocked(updateRecord);
+      };
+
+      beforeEach(async () => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        vi.mocked(updateRecord).mockResolvedValue(updatedRecord);
+      });
+
+      it("replaces the tag list with every --tag, in a tags-only update", async () => {
+        const updateRecord = await runUpdate("--tag", "a", "--tag=b,c");
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { tags: ["a", "b,c"] },
+          false,
+        );
+      });
+
+      it("sends an empty tag list for --clear-tags", async () => {
+        const updateRecord = await runUpdate("--clear-tags");
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { tags: [] },
+          false,
+        );
+      });
+
+      it("combines tags with --title and --content-file", async () => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        const { runRecordsCommand } = await import("#src/commands/records.js");
+
+        await runRecordsCommand(
+          [
+            "update",
+            "abc-123",
+            "--title",
+            "New Title",
+            "--content-file",
+            "-",
+            "--tag",
+            "a",
+          ],
+          async () => "Body",
+        );
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { title: "New Title", content: "Body", tags: ["a"] },
+          false,
+        );
+      });
+
+      it("combines --clear-tags with --content", async () => {
+        const updateRecord = await runUpdate(
+          "--clear-tags",
+          "--content",
+          "Body",
+        );
+
+        expect(updateRecord).toHaveBeenCalledWith(
+          "abc-123",
+          { content: "Body", tags: [] },
+          false,
+        );
+      });
+
+      it("rejects --tag together with --clear-tags before any request", async () => {
+        const updateRecord = await runUpdate("--tag", "a", "--clear-tags");
+
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining("--tag and --clear-tags cannot be combined."),
+        );
+        expect(process.exitCode).toBe(1);
+      });
+
+      it("rejects a blank --tag instead of silently clearing the tags", async () => {
+        const updateRecord = await runUpdate("--tag", "  ");
+
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining("--tag needs a non-empty value."),
+        );
+        expect(process.exitCode).toBe(1);
+      });
+
+      it("rejects a blank --tag that follows a valid one", async () => {
+        const updateRecord = await runUpdate("--tag", "a", "--tag", "");
+
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining("--tag needs a non-empty value."),
+        );
+        expect(process.exitCode).toBe(1);
+      });
+
+      it("shows the server's error for a rejected tag", async () => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        const { ApiRequestError } = await import("#src/libs/api.js");
+        vi.mocked(updateRecord).mockRejectedValue(
+          new ApiRequestError(
+            "Invalid Attribute: Each tag must be at most 100 characters long",
+            422,
+          ),
+        );
+
+        await runUpdate("--tag", "x".repeat(101));
+
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining(
+            'Failed to update record "abc-123": Request failed (HTTP 422): Invalid Attribute: Each tag must be at most 100 characters long',
+          ),
+        );
+        expect(process.exitCode).toBe(1);
+      });
+
+      it("reports a synced status from the server without claiming a requeue", async () => {
+        const { updateRecord } = await import("#src/libs/records.js");
+        vi.mocked(updateRecord).mockResolvedValue({
+          ...updatedRecord,
+          status: "synced",
+        });
+
+        await runUpdate("--tag", "a");
+
+        const output = vi.mocked(console.log).mock.calls.flat().join("\n");
+        expect(output).toContain("status:     synced");
+        expect(output).not.toContain("Record is pending");
+      });
+    });
+
     it("calls updateRecord with only the given attributes", async () => {
       const { updateRecord } = await import("#src/libs/records.js");
       vi.mocked(updateRecord).mockResolvedValue(updatedRecord);
@@ -1652,7 +1791,7 @@ describe("runRecordsCommand", () => {
         expect(parsed).toEqual({
           error: "usage",
           message:
-            "Nothing to update: pass --title, --content and/or --content-file.",
+            "Nothing to update: pass --title, --content, --content-file, --tag and/or --clear-tags.",
         });
         expect(updateRecord).not.toHaveBeenCalled();
         expect(console.log).not.toHaveBeenCalled();

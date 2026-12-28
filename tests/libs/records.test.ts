@@ -1338,6 +1338,19 @@ describe("updateRecord", () => {
     );
   });
 
+  it.each([[["a", "b"]], [[]]])("sends the tag list %j", async (tags) => {
+    mockFetch({ data: { attributes: mockRecord } });
+    await updateRecord("abc-123", { tags });
+    expect(global.fetch).toHaveBeenCalledWith(
+      "https://example.com/api/records/abc-123",
+      expect.objectContaining({
+        body: JSON.stringify({
+          data: { type: "records", attributes: { tags } },
+        }),
+      }),
+    );
+  });
+
   it("returns the updated record attributes on success", async () => {
     mockFetch({ data: { attributes: mockRecord } });
     expect(await updateRecord("abc-123", { title: "Test Title" })).toEqual(

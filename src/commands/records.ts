@@ -62,8 +62,8 @@ const DELETIONS_SUBCOMMAND = "deletions";
 export const USAGE = `Usage: markpost records <list|update|delete|deletions> [options]
 
   list              List records, optionally filtered by source, status, tag, or search text
-  update <uuid>     Edit an existing record's title and/or content — requeues it to
-                    pending (for resync) if the record was already synced
+  update <uuid>     Edit an existing record's title, content and/or tags; the server
+                    may requeue a synced record to pending (for resync)
   delete <uuid...>  Delete one or more records from the server. Asks to confirm
                     first (this cannot be undone); pass --yes to skip the prompt
   deletions         Find records deleted on the server and (with --apply) remove
@@ -81,15 +81,19 @@ List options:
                      "=" form: a bare -createdAt is parsed as a flag
   --json             Print the records as JSON instead of formatted text
 
-Update options (at least one of --title/--content/--content-file is required;
-none may be blank — pass a non-empty value):
+Update options (at least one is required; a value may not be blank):
   --title <text>         New title for the record
   --content <text>       New content for the record
   --content-file <path>  Read the new content from a file, or from stdin with "-"
                          (e.g. \`pbpaste | markpost records update <uuid> --content-file -\`).
                          Frontmatter and the mirrored heading are stripped, as
-                         in push; a title or tags there are not applied (use --title).
+                         in push; a title or tags there are not applied (use --title
+                         and --tag).
                          Cannot be combined with --content; an empty file is rejected
+  --tag <tag>            Replace the record's tags; repeat for several. markpost
+                         trims them, drops repeats, and reports any it rejects
+  --clear-tags           Remove all of the record's tags. Cannot be combined
+                         with --tag
   --json                 Print the updated record as JSON instead of formatted text
 
 Delete options:
@@ -205,6 +209,12 @@ const parseListArgs = (args: string[]): { filters: RecordListFilters } => {
   };
 };
 
+const assertNotBlank = (flag: string, value: string): void => {
+  if (value.trim().length === 0) {
+    throw new Error(`--${flag} needs a non-empty value.`);
+  }
+};
+
 // Collapses a flag's parsed occurrences (an array under `multiple: true`)
 // into a single validated value. A flag passed more than once is ambiguous
 // and rejected. A present-but-empty or whitespace-only flag (`--source=`,
@@ -225,24 +235,18 @@ const normalizeFilter = (
     throw new Error(`--${flag} was given more than once. Pass it only once.`);
   }
 
-  const trimmed = occurrences[0].trim();
+  assertNotBlank(flag, occurrences[0]);
 
-  if (trimmed.length === 0) {
-    throw new Error(`--${flag} needs a non-empty value.`);
-  }
-
-  return trimmed;
+  return occurrences[0].trim();
 };
 
 // Each `--tag` is trimmed and must be non-empty. markpost splits `filter[tag]`
 // values on commas (server/utils/recordListQuery.ts), so a tag that itself
 // contains a comma would silently become several tags; reject it instead.
 const normalizeTag = (occurrence: string): string => {
-  const trimmed = occurrence.trim();
+  assertNotBlank("tag", occurrence);
 
-  if (trimmed.length === 0) {
-    throw new Error("--tag needs a non-empty value.");
-  }
+  const trimmed = occurrence.trim();
 
   if (trimmed.includes(TAG_DELIMITER)) {
     throw new Error(
@@ -364,6 +368,8 @@ type UpdateRecordArgs = {
   title?: string;
   content?: string;
   contentFile?: string;
+  // Replaces the record's whole tag list; `[]` clears it.
+  tags?: string[];
 };
 
 // UpdateRecordArgs once any --content-file has been read into `content`.
@@ -402,11 +408,32 @@ const extractUpdateFlag = (
 
   const value = occurrences[0];
 
-  if (value.trim().length === 0) {
-    throw new Error(`--${flag} needs a non-empty value.`);
-  }
+  assertNotBlank(flag, value);
 
   return value;
+};
+
+// The tag list to send: `undefined` leaves the record's tags untouched and `[]`
+// clears them. A blank tag is rejected here because markpost drops blanks, so
+// `--tag ""` alone would silently clear the list. Every other rule is markpost's
+// to enforce, and its rejection is reported to the user.
+const resolveTagsUpdate = (
+  occurrences: string[] | undefined,
+  clearTags: boolean,
+): string[] | undefined => {
+  if (occurrences === undefined) {
+    return clearTags ? [] : undefined;
+  }
+
+  if (clearTags) {
+    throw new Error(
+      "--tag and --clear-tags cannot be combined. --tag already replaces the whole tag list.",
+    );
+  }
+
+  occurrences.forEach((tag) => assertNotBlank("tag", tag));
+
+  return occurrences;
 };
 
 // `parseArgs` handles both `--title foo` and `--title=foo`, and throws on an
@@ -422,6 +449,8 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
       title: { type: "string", multiple: true },
       content: { type: "string", multiple: true },
       "content-file": { type: "string", multiple: true },
+      tag: { type: "string", multiple: true },
+      "clear-tags": { type: "boolean" },
       json: { type: "boolean" },
     },
   });
@@ -430,7 +459,7 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
 
   if (!uuid) {
     throw new Error(
-      "No uuid given. Usage: markpost records update <uuid> [--title <text>] [--content <text> | --content-file <path>]",
+      "No uuid given. Usage: markpost records update <uuid> [--title <text>] [--content <text> | --content-file <path>] [--tag <tag>... | --clear-tags]",
     );
   }
 
@@ -450,20 +479,23 @@ const parseUpdateArgs = (args: string[]): UpdateRecordArgs => {
     throw new Error("--content and --content-file cannot be combined.");
   }
 
+  const tags = resolveTagsUpdate(values.tag, Boolean(values["clear-tags"]));
+
   // No flag given is a no-op request that would otherwise reach the server as
   // an empty attributes object and be rejected there (see markpost's
   // emptyUpdateError) — fail loud here instead, before a network round trip.
   if (
     title === undefined &&
     content === undefined &&
-    contentFile === undefined
+    contentFile === undefined &&
+    tags === undefined
   ) {
     throw new Error(
-      "Nothing to update: pass --title, --content and/or --content-file.",
+      "Nothing to update: pass --title, --content, --content-file, --tag and/or --clear-tags.",
     );
   }
 
-  return { uuid, title, content, contentFile };
+  return { uuid, title, content, contentFile, tags };
 };
 
 const isStdin = (contentFile: string): boolean =>
@@ -524,18 +556,17 @@ const loadContentFile = async (
   return content;
 };
 
-// Resolves the parsed flags into the final title/content, before any request.
+// Reads any --content-file into `content`, before any request.
 const resolveUpdateContent = async (
-  { uuid, title, content, contentFile }: UpdateRecordArgs,
+  { contentFile, ...updateArgs }: UpdateRecordArgs,
   readInput: ReadInput,
 ): Promise<ResolvedUpdateArgs> => {
   if (contentFile === undefined) {
-    return { uuid, title, content };
+    return updateArgs;
   }
 
   return {
-    uuid,
-    title,
+    ...updateArgs,
     content: await loadContentFile(contentFile, readInput),
   };
 };
@@ -543,22 +574,23 @@ const resolveUpdateContent = async (
 // Applies the edit and reports the result: the updated record (pretty or
 // --json), plus an explicit confirmation when the server's response shows the
 // record is now `pending` — the resync-requeue behavior markpost's PATCH
-// endpoint performs when an already-synced record's title/content changes
-// (markpost#306). A record that was already pending/error before the edit
+// endpoint performs on some edits of an already-synced record (markpost#306).
+// Not every edit requeues (a tags-only one may not), so only the returned
+// status is reported. A record that was already pending/error before the edit
 // also reads `pending`/`error` here, so this reports the record's current
 // state honestly rather than claiming a transition that may not have
 // happened.
 const updateRecordAndReport = async (
-  { uuid, title, content }: ResolvedUpdateArgs,
+  { uuid, ...attributes }: ResolvedUpdateArgs,
   json: boolean,
 ): Promise<void> => {
   let updated: Record | null;
 
   try {
-    updated = await updateRecord(uuid, { title, content }, json);
+    updated = await updateRecord(uuid, attributes, json);
   } catch (error) {
     // A per-record rejection (a 404 for an unknown uuid, a 422 for an invalid
-    // title/content) carries the server's own detail, so name the record and
+    // title, content or tag) carries the server's own detail, so name the record and
     // report why; a systemic failure falls through to the caller's catch.
     if (!isPerRecordRejection(error)) {
       throw error;
@@ -608,7 +640,7 @@ const updateRecordAndReport = async (
   printRecord(updated);
 };
 
-// `update <uuid>` edits an existing record's title/content via markpost's
+// `update <uuid>` edits an existing record's title, content and tags via markpost's
 // single-record PATCH /api/records/{uuid} — the CLI's only write path for a
 // record that already exists (until now the only way to change a record was
 // delete-and-recreate, which loses the uuid and any source linkage).
