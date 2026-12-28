@@ -124,6 +124,19 @@ before the comparison with the output directory.
 - **Outside the output directory, or from stdin.** The record is created as
   `pending`, and the next `sync` writes it into the vault.
 
+## Unverified email senders
+
+markpost flags a record created from an inbound email whose sender failed
+authentication, so it may not come from who it says it does. `markpost sync`,
+`markpost get`, and `markpost records list` (and `records update`, which prints
+the updated record the same way) print a warning for a flagged record.
+`sync` still writes it to your vault, and deletes or marks it synced, like any
+other record, so check the note before you trust it.
+
+With `--json`, `get`, `records list`, and `records update` print no warning: read the
+`senderUnverified` field on each record. `sync --json` lists the flagged records
+under [`senderUnverified`](#sync-json-summary).
+
 ## Sync behavior
 
 `markpost sync` writes your records to `MARKPOST_OUTPUT_DIRECTORY`, honoring your
@@ -221,7 +234,8 @@ change, and output without `--json` is unchanged.
   "failed": [{ "uuid": "…", "error": "EACCES: permission denied" }],
   "deleted": [],
   "markedSynced": [],
-  "unsettled": [{ "uuid": "…", "path": "/vault/note.md" }]
+  "unsettled": [{ "uuid": "…", "path": "/vault/note.md" }],
+  "senderUnverified": [{ "uuid": "…" }]
 }
 ```
 
@@ -246,6 +260,12 @@ change, and output without `--json` is unchanged.
   succeed, so they are still pending on the server. When a delete reports a
   wrong count the server does not say which records survived, so every
   requested record is listed.
+- `senderUnverified`: every fetched record flagged for an
+  [unverified email sender](#unverified-email-senders), as `{ uuid }`. It is
+  listed here whether or not it was written. It also appears in the list for
+  its outcome, unless the pass ended before any record was processed (`stopped`
+  or `error`). A flag alone is not a problem: it changes neither `problems` nor the
+  exit code.
 - `error`: the message of an unexpected error that ended the pass, otherwise
   `null`.
 

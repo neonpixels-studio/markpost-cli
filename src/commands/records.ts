@@ -20,6 +20,7 @@ import {
   isPerRecordRejection,
 } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
+import { printSenderWarningLine } from "#src/libs/sender-warning.js";
 import {
   failWithMessage,
   messageFromError,
@@ -305,6 +306,8 @@ const printRecord = (record: Record): void => {
   if (record.status === ERROR_STATUS && record.errorMessage) {
     console.log(`  error:      ${sanitizeForTerminal(record.errorMessage)}`);
   }
+
+  printSenderWarningLine(record);
 };
 
 // Read-only preview of the records on the server (optionally filtered).

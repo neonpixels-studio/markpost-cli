@@ -7,6 +7,7 @@ import {
   isPerRecordRejection,
 } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
+import { printSenderWarningLine } from "#src/libs/sender-warning.js";
 import { failWithMessage } from "#src/libs/errors.js";
 import {
   sanitizeBlockForTerminal,
@@ -296,6 +297,8 @@ const printRecord = (record: Record): void => {
   if (record.status === ERROR_STATUS && record.errorMessage) {
     console.log(`  error:      ${sanitizeForTerminal(record.errorMessage)}`);
   }
+
+  printSenderWarningLine(record);
 
   console.log("");
   console.log(sanitizeBlockForTerminal(record.content));

@@ -155,6 +155,62 @@ describe("runRecordsCommand", () => {
   });
 
   describe("list", () => {
+    it("keeps senderUnverified and prints no warning with --json", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [{ ...firstRecord, senderUnverified: true }],
+        partial: false,
+      });
+      const { runRecordsCommand } = await import("#src/commands/records.js");
+
+      await runRecordsCommand(["list", "--json"]);
+
+      expect(console.log).toHaveBeenCalledOnce();
+      const output = String(vi.mocked(console.log).mock.calls[0][0]);
+      expect(JSON.parse(output)).toEqual([
+        expect.objectContaining({ senderUnverified: true }),
+      ]);
+      expect(output).not.toContain("sender not verified");
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it("warns when update prints a record from an unverified sender", async () => {
+      const { updateRecord } = await import("#src/libs/records.js");
+      vi.mocked(updateRecord).mockResolvedValue({
+        ...secondRecord,
+        senderUnverified: true,
+      });
+      const { runRecordsCommand } = await import("#src/commands/records.js");
+
+      await runRecordsCommand(["update", "def-456", "--title", "New"]);
+
+      expect(console.log).toHaveBeenCalledWith(
+        expect.stringContaining("sender not verified"),
+      );
+    });
+
+    it("warns once, only under the record from an unverified sender", async () => {
+      const { fetchAllRecords } = await import("#src/libs/records.js");
+      vi.mocked(fetchAllRecords).mockResolvedValue({
+        ok: true,
+        records: [
+          { ...firstRecord, senderUnverified: false },
+          { ...secondRecord, senderUnverified: true },
+        ],
+        partial: false,
+      });
+      const { runRecordsCommand } = await import("#src/commands/records.js");
+
+      await runRecordsCommand(["list"]);
+
+      const lines = vi.mocked(console.log).mock.calls.map(([line]) => line);
+      const warningIndexes = lines.flatMap((line, index) =>
+        String(line).includes("sender not verified") ? [index] : [],
+      );
+      expect(warningIndexes).toEqual([lines.length - 1]);
+    });
+
     it('prints "No records found." when there are none', async () => {
       const { fetchAllRecords } = await import("#src/libs/records.js");
       vi.mocked(fetchAllRecords).mockResolvedValue({

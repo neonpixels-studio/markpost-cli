@@ -242,8 +242,61 @@ describe("markpost sync --json", () => {
       ],
       markedSynced: [],
       unsettled: [],
+      senderUnverified: [],
     });
     expect(process.exitCode).toBeFalsy();
+  });
+
+  it.each([
+    { argv: ["--once"], label: "a real pass" },
+    { argv: ["--dry-run"], label: "a dry run" },
+  ])("lists and warns about unverified senders in $label", async ({ argv }) => {
+    process.argv = ["node", "index.js", "sync", ...argv, "--json"];
+    const flagged = {
+      ...secondRecord,
+      title: "Spoofed\u001b[2J",
+      senderUnverified: true,
+    };
+    const { buildWritePreview } = await arrange({
+      records: [firstRecord, flagged],
+    });
+    vi.mocked(buildWritePreview).mockReturnValue([]);
+
+    await import("#src/index.js");
+
+    expect(stdoutWrites).toHaveLength(1);
+    expect(summaries()[0]).toMatchObject({
+      exitCode: 0,
+      problems: [],
+      senderUnverified: [{ uuid: "uuid-2" }],
+    });
+    expect(stderrLines()).toContain("  ? Spoofed [2J (uuid-2)");
+    expect(stderrLines().join("\n")).not.toContain("First (uuid-1)");
+  });
+
+  it("still writes a record from an unverified sender", async () => {
+    const { writeMarkdown } = await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
+
+    await import("#src/index.js");
+
+    expect(writeMarkdown).toHaveBeenCalledOnce();
+    expect(summaries()[0]).toMatchObject({
+      written: [{ uuid: "uuid-1", path: "/mock/output/uuid-1.md" }],
+      senderUnverified: [{ uuid: "uuid-1" }],
+    });
+  });
+
+  it("prints no sender warning when no record is flagged", async () => {
+    await arrange({
+      records: [firstRecord, { ...secondRecord, senderUnverified: false }],
+    });
+
+    await import("#src/index.js");
+
+    expect(stderrLines().join("\n")).not.toContain("sender not verified");
+    expect(summaries()[0]).toMatchObject({ senderUnverified: [] });
   });
 
   it("sends progress lines that normally use console.log to stderr", async () => {
@@ -285,7 +338,9 @@ describe("markpost sync --json", () => {
 
   it("reports a pass stopped before writing as stopped", async () => {
     const { installSyncShutdown } = await import("#src/libs/sync-signals.js");
-    await arrange();
+    await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
     let calls = 0;
     vi.mocked(installSyncShutdown).mockReturnValueOnce({
       shouldStop: () => {
@@ -304,6 +359,7 @@ describe("markpost sync --json", () => {
       exitCode: 1,
       problems: ["stopped"],
       written: [],
+      senderUnverified: [{ uuid: "uuid-1" }],
     });
   });
 
@@ -446,6 +502,7 @@ describe("markpost sync --json", () => {
       error: "401 Unauthorized",
       written: [],
       unsettled: [],
+      senderUnverified: [],
     });
   });
 
@@ -469,7 +526,7 @@ describe("markpost sync --json", () => {
 
   it("reports a file write failure as write_failed with the record and message", async () => {
     const { writeMarkdown } = await arrange({
-      records: [firstRecord, secondRecord],
+      records: [{ ...firstRecord, senderUnverified: true }, secondRecord],
     });
     vi.mocked(writeMarkdown).mockImplementation((record: Record) => {
       if (record.uuid === "uuid-1") {
@@ -486,11 +543,14 @@ describe("markpost sync --json", () => {
       problems: ["write_failed"],
       failed: [{ uuid: "uuid-1", error: "EACCES: permission denied" }],
       written: [{ uuid: "uuid-2", path: "/mock/output/uuid-2.md" }],
+      senderUnverified: [{ uuid: "uuid-1" }],
     });
   });
 
   it("lists a record the skip strategy left alone", async () => {
-    const { writeMarkdown } = await arrange();
+    const { writeMarkdown } = await arrange({
+      records: [{ ...firstRecord, senderUnverified: true }],
+    });
     vi.mocked(writeMarkdown).mockReturnValue(null);
 
     await import("#src/index.js");
@@ -498,6 +558,7 @@ describe("markpost sync --json", () => {
     expect(summaries()[0]).toMatchObject({
       skipped: [{ uuid: "uuid-1" }],
       written: [],
+      senderUnverified: [{ uuid: "uuid-1" }],
       problems: [],
     });
   });

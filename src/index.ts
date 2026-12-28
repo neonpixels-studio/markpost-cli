@@ -98,6 +98,7 @@ import {
   recordDryRunPlan,
   recordMarkedSynced,
   recordProblem,
+  recordSenderUnverified,
   recordThrownError,
   recordUnsettled,
   recordWritePhase,
@@ -109,6 +110,10 @@ import {
   SyncSummary,
 } from "#src/libs/sync-summary.js";
 import { sanitizeForTerminal } from "#src/libs/terminal.js";
+import {
+  printSenderWarningList,
+  unverifiedSenderRecords,
+} from "#src/libs/sender-warning.js";
 import { runSyncWithAutoSchedule } from "#src/libs/scheduler.js";
 import { acquireSyncLock, SyncLock } from "#src/libs/sync-lock.js";
 import {
@@ -1197,6 +1202,15 @@ function reportIncompleteSync(partial: boolean): void {
   );
 }
 
+function reportUnverifiedSenders(
+  records: Record[],
+  summary: SyncSummary,
+): void {
+  const flagged = unverifiedSenderRecords(records);
+  printSenderWarningList(flagged);
+  recordSenderUnverified(summary, flagged);
+}
+
 // The real sync fails every refused record (non-zero exit), so the dry run does
 // too.
 function hasRefusals(previews: WritePreview[]): boolean {
@@ -1504,6 +1518,10 @@ async function runDefaultSync({
     } else {
       spinner.success(`Fetched ${allRecords.length} records!`);
     }
+
+    // Ahead of the dry run and write branches, so every fetched record is
+    // flagged whether it ends up written, skipped, or failed.
+    reportUnverifiedSenders(allRecords, summary);
 
     // Dry run: report the exact write/delete plan and stop before any mutation
     // — no directory creation, no file writes, no server delete or mark-synced.

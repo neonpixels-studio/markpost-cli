@@ -54,6 +54,9 @@ export type Record = {
   // like the fields above, for older/off-contract responses that omit it; a
   // null/absolute/unsafe value falls back to `<slug>.md` at the output root.
   filePath?: string | null;
+  // True when an inbound email's sender failed authentication
+  // (server/api/webhooks/resend.post.ts), so the record may be spoofed.
+  senderUnverified?: boolean;
 };
 
 export type PaginatedRecordsMeta = {
