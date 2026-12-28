@@ -1,5 +1,18 @@
 # @markpost/cli
 
+## 0.1.0-alpha.4
+
+### Minor Changes
+
+- 9f393b0: `push --json` prints one JSON summary with the uuid of each pushed file and the paths that failed, were missing or unreadable, or were not attempted.
+- cd7adb3: `records update` can replace a record's tags with a repeatable `--tag`, or empty them with `--clear-tags`.
+- 9ba7747: `sync`, `get`, `records list`, and `records update` warn about records from an unverified email sender, and the `sync --json` summary lists them under `senderUnverified`.
+
+### Patch Changes
+
+- 7e2b690: Keep auto-sync running when a later pass cannot read your settings; that pass still deletes nothing and marks nothing as synced. Records saved in a subfolder now reuse their file on a retry instead of creating duplicates.
+- 4c03edb: Editing an already synced record now updates the file sync wrote for it instead of adding a `-2` copy. A file you have edited is never overwritten for such a record, even with the `overwrite` conflict strategy.
+
 ## 0.1.0-alpha.3
 
 ### Minor Changes
