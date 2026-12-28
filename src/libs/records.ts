@@ -955,7 +955,7 @@ export const updateRecord = async (
     // Mirrors fetchRecord: any server rejection is re-thrown so the command
     // reports the real cause, including the server's detail for a per-record
     // 4xx (a 404 for a uuid that doesn't exist, a 422 for an invalid
-    // title/content), rather than the generic "Failed to update record" a
+    // title, content or tag), rather than the generic "Failed to update record" a
     // null return produces.
     if (error instanceof ApiRequestError) {
       throw error;

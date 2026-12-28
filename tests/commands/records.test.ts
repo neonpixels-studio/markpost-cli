@@ -1386,6 +1386,16 @@ describe("runRecordsCommand", () => {
         expect(process.exitCode).toBe(1);
       });
 
+      it("rejects a blank --tag that follows a valid one", async () => {
+        const updateRecord = await runUpdate("--tag", "a", "--tag", "");
+
+        expect(updateRecord).not.toHaveBeenCalled();
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining("--tag needs a non-empty value."),
+        );
+        expect(process.exitCode).toBe(1);
+      });
+
       it("shows the server's error for a rejected tag", async () => {
         const { updateRecord } = await import("#src/libs/records.js");
         const { ApiRequestError } = await import("#src/libs/api.js");

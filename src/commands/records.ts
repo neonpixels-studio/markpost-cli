@@ -208,6 +208,12 @@ const parseListArgs = (args: string[]): { filters: RecordListFilters } => {
   };
 };
 
+const assertNotBlank = (flag: string, value: string): void => {
+  if (value.trim().length === 0) {
+    throw new Error(`--${flag} needs a non-empty value.`);
+  }
+};
+
 // Collapses a flag's parsed occurrences (an array under `multiple: true`)
 // into a single validated value. A flag passed more than once is ambiguous
 // and rejected. A present-but-empty or whitespace-only flag (`--source=`,
@@ -228,24 +234,18 @@ const normalizeFilter = (
     throw new Error(`--${flag} was given more than once. Pass it only once.`);
   }
 
-  const trimmed = occurrences[0].trim();
+  assertNotBlank(flag, occurrences[0]);
 
-  if (trimmed.length === 0) {
-    throw new Error(`--${flag} needs a non-empty value.`);
-  }
-
-  return trimmed;
+  return occurrences[0].trim();
 };
 
 // Each `--tag` is trimmed and must be non-empty. markpost splits `filter[tag]`
 // values on commas (server/utils/recordListQuery.ts), so a tag that itself
 // contains a comma would silently become several tags; reject it instead.
 const normalizeTag = (occurrence: string): string => {
-  const trimmed = occurrence.trim();
+  assertNotBlank("tag", occurrence);
 
-  if (trimmed.length === 0) {
-    throw new Error("--tag needs a non-empty value.");
-  }
+  const trimmed = occurrence.trim();
 
   if (trimmed.includes(TAG_DELIMITER)) {
     throw new Error(
@@ -405,9 +405,7 @@ const extractUpdateFlag = (
 
   const value = occurrences[0];
 
-  if (value.trim().length === 0) {
-    throw new Error(`--${flag} needs a non-empty value.`);
-  }
+  assertNotBlank(flag, value);
 
   return value;
 };
@@ -430,9 +428,7 @@ const resolveTagsUpdate = (
     );
   }
 
-  if (occurrences.some((tag) => tag.trim().length === 0)) {
-    throw new Error("--tag needs a non-empty value.");
-  }
+  occurrences.forEach((tag) => assertNotBlank("tag", tag));
 
   return occurrences;
 };
