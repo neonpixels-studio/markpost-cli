@@ -473,6 +473,23 @@ describe("settings set", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("logs the server's reason when the read is refused", async () => {
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { ApiRequestError } = await import("#src/libs/api.js");
+      vi.mocked(fetchSettings).mockResolvedValue({
+        ok: false,
+        deniedBy: new ApiRequestError("Server detail", 403),
+      });
+      const { runSettingsCommand } = await import("#src/commands/settings.js");
+
+      await runSettingsCommand(["get"]);
+
+      expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain(
+        "Server detail",
+      );
+      expect(process.exitCode).toBe(1);
+    });
+
     it("still rejects stray positionals alongside --json", async () => {
       const { fetchSettings } = await import("#src/libs/settings.js");
       const { runSettingsCommand } = await import("#src/commands/settings.js");

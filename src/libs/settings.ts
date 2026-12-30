@@ -35,14 +35,6 @@ export type SettingsReadResult =
 const SYNC_SETTINGS_SCOPE: ScopeName = "settings:read";
 const HTTP_FORBIDDEN = 403;
 
-const toFailedRead = (error: unknown): SettingsReadResult => {
-  if (isPermanentApiFailure(error)) {
-    return { ok: false, deniedBy: error };
-  }
-
-  return { ok: false };
-};
-
 // The error `sync` stops with when the read was refused. It keeps the status,
 // so it is still classified as permanent. A 403 has causes other than a missing
 // scope (sign-ups disabled), so the server's own detail stays in the message.
@@ -62,9 +54,9 @@ export const describeSettingsDenial = (
 
 // Reads the settings API through the shared `authedRequest` seam (auth +
 // error parsing + request timeout) and reports the outcome as a discriminated
-// result. On any failure except a request timeout it logs and returns
-// `{ ok: false }` (with `deniedBy` for a 401/403) so the caller can decide how
-// to fall back instead of crashing — the same resilient shape `fetchSources` uses. A timeout
+// result. A 401/403 returns `{ ok: false, deniedBy }`; any other failure except
+// a request timeout is logged and returns `{ ok: false }`, so the caller can
+// decide how to fall back instead of crashing — the same resilient shape `fetchSources` uses. A timeout
 // propagates (see `logApiFailure`) rather than being collapsed to
 // `{ ok: false }` here, so the caller can tell a stalled read apart from an
 // ordinary failure and decide how to handle it (the sync caller degrades it
@@ -80,9 +72,14 @@ export const fetchSettings = async (): Promise<SettingsReadResult> => {
       settings: unwrapResourceAttributes(body),
     };
   } catch (error) {
+    // Not logged: the caller reports a refusal, with the server's detail.
+    if (isPermanentApiFailure(error)) {
+      return { ok: false, deniedBy: error };
+    }
+
     logApiFailure("fetchSettings", error);
 
-    return toFailedRead(error);
+    return { ok: false };
   }
 };
 

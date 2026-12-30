@@ -174,19 +174,29 @@ describe("fetchSettings", () => {
         ok: false,
         deniedBy: expect.objectContaining({ statusCode: status }),
       });
+      // The caller prints it; logging here too would show it twice.
+      expect(logErrorMessage).not.toHaveBeenCalled();
     },
   );
 
-  it("does not report a 500 as a refused read", async () => {
-    global.fetch = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 500,
-      headers: new Headers({ "Retry-After": "0" }),
-      json: () => Promise.resolve({}),
-    });
+  it.each([429, 500, 503])(
+    "does not report a %i as a refused read",
+    async (status) => {
+      vi.useFakeTimers();
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        headers: new Headers(),
+        json: () => Promise.resolve({}),
+      });
 
-    expect(await fetchSettings()).toEqual({ ok: false });
-  });
+      const pendingRead = fetchSettings();
+      await vi.runAllTimersAsync();
+
+      expect(await pendingRead).toEqual({ ok: false });
+      vi.useRealTimers();
+    },
+  );
 
   it("returns ok with null settings when the success body has no data (no saved row yet)", async () => {
     mockFetch({ data: null });
