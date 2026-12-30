@@ -477,6 +477,28 @@ describe("markpost sync --json", () => {
     });
   });
 
+  it("reports a refused settings read in the summary and writes nothing", async () => {
+    const { ApiRequestError } = await import("#src/libs/api.js");
+    const { writeMarkdown, fetchAllRecords } = await arrange({
+      settings: {
+        ok: false,
+        deniedBy: new ApiRequestError("Server detail", 403),
+      },
+    });
+
+    await import("#src/index.js");
+
+    expect(stdoutWrites).toHaveLength(1);
+    expect(summaries()[0]).toMatchObject({
+      exitCode: 1,
+      problems: ["fetch_failed", "error"],
+      error: expect.stringContaining("`settings:read` scope"),
+      written: [],
+    });
+    expect(fetchAllRecords).not.toHaveBeenCalled();
+    expect(writeMarkdown).not.toHaveBeenCalled();
+  });
+
   it("reports a failed fetch as fetch_failed", async () => {
     const { fetchAllRecords } = await arrange();
     vi.mocked(fetchAllRecords).mockResolvedValue({ ok: false });

@@ -161,6 +161,33 @@ describe("fetchSettings", () => {
     );
   });
 
+  it.each([401, 403])(
+    "reports a %i as a refused read carrying the status",
+    async (status) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        json: () => Promise.resolve({}),
+      });
+
+      expect(await fetchSettings()).toEqual({
+        ok: false,
+        deniedBy: expect.objectContaining({ statusCode: status }),
+      });
+    },
+  );
+
+  it("does not report a 500 as a refused read", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      headers: new Headers({ "Retry-After": "0" }),
+      json: () => Promise.resolve({}),
+    });
+
+    expect(await fetchSettings()).toEqual({ ok: false });
+  });
+
   it("returns ok with null settings when the success body has no data (no saved row yet)", async () => {
     mockFetch({ data: null });
 

@@ -206,10 +206,12 @@ markpost account settings:
   `autoDelete` off, written records are marked `synced` so later passes skip
   them), so the per-interval fetch cost tracks your outstanding backlog rather
   than growing with your full history.
-  If a later iteration cannot read your settings, syncing continues with the
+  If a later iteration cannot read your settings for a temporary reason (see
+  [Unreadable settings](#unreadable-settings)), syncing continues with the
   last `autoSync`, `conflictStrategy` and `frontmatter` values it read. That
-  iteration deletes or marks nothing on the server. If the first read fails,
-  `markpost sync` runs once, with `suffix` and frontmatter on, and exits.
+  iteration deletes or marks nothing on the server. If the first read fails
+  that way, `markpost sync` runs once, with `suffix` and frontmatter on, and
+  exits.
 - **`autoDelete`** — when on (markpost's default), records written locally are
   deleted from the server after a successful write; when off, they stay on the
   server. If a delete fails, the record is retried on the next `autoSync`
@@ -235,6 +237,20 @@ ledger `records deletions` uses (`vault-ledger.json`).
   and leaves the old file where it is. The old file is no longer tracked.
 - If the ledger cannot be read, `sync` warns and treats `overwrite` as `suffix`
   for that pass.
+
+#### Unreadable settings
+
+`sync` reads your account settings before it fetches any records.
+
+- **Refused (HTTP 401 or 403).** The sync exits non-zero and writes, deletes,
+  and marks nothing, including under `--dry-run`. With `autoSync` repeating, the
+  loop stops. A 403 usually means the API token lacks the `settings:read` scope:
+  `sync` needs `records:read`, `records:write`, and `settings:read`. Set a token
+  that has them with `markpost config set apiToken <token>`, or create a
+  full-access one. A 401 means the token is invalid, expired, or revoked.
+- **Temporary (timeout, network error, 5xx, or rate limit).** Records are still
+  written, but nothing is deleted or marked synced, so they stay pending on the
+  server.
 
 **One sync at a time.** `markpost sync` (and `--once`) takes a lock file,
 `sync.lock`, in the same config directory as your settings (`markpost config
@@ -341,7 +357,7 @@ code alone. It is empty on a clean pass, and may hold several of:
 
 | Problem         | Meaning                                                                                          |
 | --------------- | ------------------------------------------------------------------------------------------------ |
-| `fetch_failed`  | The records could not be fetched; nothing was synced                                             |
+| `fetch_failed`  | The records could not be fetched, or the settings read was refused (401/403); nothing was synced |
 | `partial_read`  | A later page failed to fetch; the records that did arrive were still processed                   |
 | `write_failed`  | One or more files could not be written (listed in `failed`); they stay on the server             |
 | `write_refused` | Dry run only: records the real sync would refuse for an unsafe path (listed in `failed`)         |

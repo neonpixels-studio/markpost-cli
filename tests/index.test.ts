@@ -1385,6 +1385,49 @@ describe("index", () => {
     );
   });
 
+  const refusedRead = async (status: number): Promise<SettingsReadResult> => {
+    const { ApiRequestError } = await import("#src/libs/api.js");
+
+    return {
+      ok: false,
+      deniedBy: new ApiRequestError("Server detail", status),
+    };
+  };
+
+  it.each([
+    [401, false, []],
+    [403, true, []],
+    [403, true, ["--dry-run"]],
+  ])(
+    "fetches and writes nothing when the settings read returns %i (names the scope: %s, %j)",
+    async (status, namesScope, flags) => {
+      const { fetchAllRecords, deleteRecords, markRecordsSynced } =
+        await import("#src/libs/records.js");
+      const { writeMarkdown, ensureOutputDirectory, buildWritePreview } =
+        await import("#src/libs/markdown.js");
+      const { fetchSettings } = await import("#src/libs/settings.js");
+      const { default: yoctoSpinner } = await import("yocto-spinner");
+
+      process.argv = ["node", "markpost", "sync", ...flags];
+      vi.mocked(yoctoSpinner).mockReturnValue(mockSpinner);
+      vi.mocked(fetchSettings).mockResolvedValue(await refusedRead(status));
+
+      await import("#src/index.js");
+
+      expect(process.exitCode).toBe(1);
+      expect(fetchAllRecords).not.toHaveBeenCalled();
+      expect(ensureOutputDirectory).not.toHaveBeenCalled();
+      expect(writeMarkdown).not.toHaveBeenCalled();
+      expect(buildWritePreview).not.toHaveBeenCalled();
+      expect(deleteRecords).not.toHaveBeenCalled();
+      expect(markRecordsSynced).not.toHaveBeenCalled();
+      const errors = vi.mocked(console.error).mock.calls.flat().join("\n");
+      expect(errors).toContain("nothing was written");
+      expect(errors).toContain("Server detail");
+      expect(errors.includes("`settings:read` scope")).toBe(namesScope);
+    },
+  );
+
   describe("a settings read failure during autoSync", () => {
     const SYNC_CONTINUES = "Syncing continues";
     const failedRead: SettingsReadResult = { ok: false };
@@ -1571,6 +1614,20 @@ describe("index", () => {
       );
 
       expect(result).toEqual({ passes: 2, stillScheduled: false });
+    });
+
+    it("ends the loop without writing when a later read is refused", async () => {
+      const { writeMarkdown } = await import("#src/libs/markdown.js");
+
+      const result = await runPasses([
+        mockSettings(),
+        await refusedRead(403),
+        mockSettings(),
+      ]);
+
+      expect(result).toEqual({ passes: 2, stillScheduled: false });
+      expect(writeMarkdown).toHaveBeenCalledTimes(1);
+      expect(process.exitCode).toBe(1);
     });
 
     it("ends the loop when a later successful read has autoSync off", async () => {

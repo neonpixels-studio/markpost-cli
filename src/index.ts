@@ -26,6 +26,7 @@ import {
 } from "#src/libs/markdown.js";
 import { installBrokenPipeHandler } from "#src/libs/broken-pipe.js";
 import {
+  describeSettingsDenial,
   fetchSettings,
   resolveSyncSettings,
   ResolvedSyncSettings,
@@ -156,6 +157,21 @@ const processWrittenState = new Map<string, WrittenRecordState>();
 // differently from the passes before it. Stays failed until a read succeeds, so
 // a failed first read never starts a loop.
 let lastSettingsRead: SettingsReadResult = { ok: false };
+
+// A refused read (401/403) ends the pass before anything is fetched or written:
+// those records could never be settled, so each later run would write them
+// again. The pass's outer catch reports it and stops autoSync.
+function assertSettingsReadAllowed(
+  result: SettingsReadResult,
+  summary: SyncSummary,
+): void {
+  if (result.ok || !result.deniedBy) {
+    return;
+  }
+
+  recordProblem(summary, SYNC_PROBLEM_FETCH_FAILED);
+  throw describeSettingsDenial(result.deniedBy);
+}
 
 // autoDelete is never carried over from an earlier read: a delete can't be undone.
 function resolvePassSettings(result: SettingsReadResult): ResolvedSyncSettings {
@@ -1481,7 +1497,8 @@ async function runDefaultSync({
     markStarted(summary);
 
     // Read settings up front so both write and delete honor the user's
-    // markpost preferences. A failed read (`ok: false`) still writes (with the
+    // markpost preferences. A refused read (401/403) stops the pass (see
+    // assertSettingsReadAllowed). Any other failed read (`ok: false`) still writes (with the
     // preferences of the last good read in this process, `overwrite` included,
     // or the non-destructive suffix default when there was none) but never
     // auto-deletes — deleting
@@ -1489,7 +1506,7 @@ async function runDefaultSync({
     // through to "delete". A successful read with no saved row (`settings:
     // null`) is a real account default, so it uses markpost's defaults
     // silently.
-    // A settings read failure (including a timeout) is deliberately
+    // A temporary settings read failure (including a timeout) is deliberately
     // non-fatal: the conservative `ok: false` branch below still writes
     // records and only skips the irreversible auto-delete. Degrade a settings
     // timeout here rather than letting it abort the whole sync — writing was
@@ -1507,6 +1524,7 @@ async function runDefaultSync({
         return { ok: false };
       },
     );
+    assertSettingsReadAllowed(settingsResult, summary);
     const passSettings = resolvePassSettings(settingsResult);
     const { conflictStrategy, autoDelete, includeFrontmatter } = passSettings;
     // A dry run never self-schedules, so it is treated like `once` here: every
