@@ -251,9 +251,10 @@ const getSettings = async (rest: string[], json: boolean): Promise<void> => {
 
   const result = await fetchSettings();
 
-  // Unlike the sync (which degrades a failed read to safe defaults), an
-  // explicit `settings get` must fail loud — reporting made-up defaults as the
-  // server's current settings would mislead the user about what's stored.
+  // Unlike the sync (which degrades a temporary read failure to its last good
+  // settings or safe defaults), an explicit `settings get` must fail loud —
+  // reporting made-up defaults as the server's current settings would mislead
+  // the user about what's stored.
   if (!result.ok) {
     logRefusedRead(result.deniedBy);
     failWithMessage("Could not read settings from the server.", json);

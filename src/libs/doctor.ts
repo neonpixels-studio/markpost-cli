@@ -168,7 +168,10 @@ export const checkTokenAccepted = async (
   try {
     await probe();
 
-    return pass(CHECK_TOKEN, "accepted, records:read is allowed");
+    return pass(
+      CHECK_TOKEN,
+      "accepted, records:read is allowed (settings:read, which sync also needs, is not checked)",
+    );
   } catch (error) {
     return fail(CHECK_TOKEN, describeTokenFailure(error));
   }

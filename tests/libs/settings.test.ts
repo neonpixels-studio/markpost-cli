@@ -35,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 vi.mock("#src/libs/errors.js", async (importOriginal) => ({
@@ -194,7 +195,6 @@ describe("fetchSettings", () => {
       await vi.runAllTimersAsync();
 
       expect(await pendingRead).toEqual({ ok: false });
-      vi.useRealTimers();
     },
   );
 
