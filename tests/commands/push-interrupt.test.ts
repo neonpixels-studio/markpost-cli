@@ -83,8 +83,7 @@ describe("markpost push stopped by a signal", () => {
 
   const load = async () => {
     const { createRecord } = await import("#src/libs/records.js");
-    const { ApiRequestError, ApiTimeoutError } =
-      await import("#src/libs/api.js");
+    const { ApiRequestError } = await import("#src/libs/api.js");
     const { runPushCommand } = await import("#src/commands/push.js");
 
     vi.mocked(createRecord).mockReset();
@@ -95,7 +94,6 @@ describe("markpost push stopped by a signal", () => {
     return {
       createRecord: vi.mocked(createRecord),
       ApiRequestError,
-      ApiTimeoutError,
       runPushCommand,
     };
   };
@@ -163,23 +161,54 @@ describe("markpost push stopped by a signal", () => {
     expect(process.exitCode).toBe(130);
   });
 
-  it("lists a request that timed out after the signal as not pushed", async () => {
-    const { createRecord, runPushCommand, ApiTimeoutError } = await load();
-    signalDuring(
-      createRecord,
-      "b.md",
-      ["SIGINT"],
-      new ApiTimeoutError("https://markpost.example.test/api/records"),
-    );
+  it.each([
+    [
+      "timed out",
+      async () => {
+        const { ApiTimeoutError } = await import("#src/libs/api.js");
+        return new ApiTimeoutError("https://markpost.example.test/api/records");
+      },
+    ],
+    [
+      "failed on the server",
+      async () => {
+        const { ApiRequestError } = await import("#src/libs/api.js");
+        return new ApiRequestError("Broken", 500);
+      },
+    ],
+  ])(
+    "does not call a request that %s after the signal not pushed",
+    async (_outcome, buildFailure) => {
+      const { createRecord, runPushCommand } = await load();
+      signalDuring(createRecord, "b.md", ["SIGINT"], await buildFailure());
+
+      await runPushCommand(FILES);
+
+      expect(linesOf(console.error).slice(-4)).toEqual([
+        "Not pushed (1 file(s)):",
+        "  -> c.md",
+        "May have been pushed, check markpost before pushing again (1 file(s)):",
+        "  -> b.md",
+      ]);
+      expect(process.exitCode).toBe(130);
+    },
+  );
+
+  it("counts a file that could not be read after the signal as not pushed", async () => {
+    const { createRecord, runPushCommand } = await load();
+    const { readMarkdown } = await import("#src/libs/markdown.js");
+    vi.mocked(readMarkdown).mockImplementationOnce(() => {
+      throw new Error("unreadable");
+    });
+    signalDuring(createRecord, "b.md", ["SIGINT"]);
 
     await runPushCommand(FILES);
 
     expect(linesOf(console.error).slice(-3)).toEqual([
       "Not pushed (2 file(s)):",
-      "  -> b.md",
+      "  -> a.md",
       "  -> c.md",
     ]);
-    expect(process.exitCode).toBe(130);
   });
 
   it("keeps the failure reason when the request in progress fails for good", async () => {

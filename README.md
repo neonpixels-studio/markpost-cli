@@ -59,7 +59,9 @@ non-zero.
 
 On `Ctrl-C` (or `SIGTERM`, or closing the terminal) `push` finishes the request
 in progress, starts no other, and lists the files that were pushed and the files
-that were not. It exits with the signal's code (130 for `Ctrl-C`, 143 for
+that were not. A request that ended in a timeout, a server error or a lost
+connection is listed separately as "May have been pushed": check markpost before
+pushing that file again. It exits with the signal's code (130 for `Ctrl-C`, 143 for
 `SIGTERM`, 129 for a closed terminal, 149 for Ctrl+Break on Windows), even if
 the last file was already being sent. Press `Ctrl-C` a second time to exit at
 once: no lists or JSON summary are printed, and the request in progress may
@@ -109,7 +111,8 @@ that file again, or you may create a duplicate. A timeout, a server error, a
 dropped connection and a bare `Failed to push` can all follow a saved record.
 
 A run [stopped by a signal](#stopping-a-push) prints the summary too: `pushed`
-holds what was sent, and `failed` and `notAttempted` what was not.
+holds what was sent, `notAttempted` what was not, and `failed` any request that
+failed (check it as described above before pushing that file again).
 
 `push --json` uses the [JSON failure contract](#json-failure-contract) only for
 usage mistakes, missing configuration and other failures before the run starts:

@@ -94,7 +94,8 @@ const OPTIONS_END = "--";
 // markpost answers 409 when another record already uses the file path sent.
 const CONFLICT_STATUS_CODE = 409;
 
-// `uuid` is set on a pushed file, `error` on a failed one.
+// `uuid` is set on a pushed file, `error` on a failed one. `mayHaveCreated`
+// marks a failed request the server may still have saved.
 // `systemicError` is set only when this file failed for a reason that will
 // recur for every other file (auth/5xx). Carrying it on the result rather than
 // throwing lets `pushFiles` decide to abort with a flat check instead of a
@@ -104,6 +105,7 @@ interface PushResult {
   pushed: boolean;
   uuid?: string;
   error?: string;
+  mayHaveCreated?: boolean;
   systemicError?: ApiRequestError;
 }
 
@@ -112,13 +114,15 @@ type StopSignal = () => NodeJS.Signals | null;
 
 // Set only when a systemic failure or a signal stopped the run early.
 // `unattempted` counts the files never sent because of it, so the summary can
-// report them honestly. `notPushed` names every file left behind when a signal
-// or a rate limit stopped the run, and `pushed` those sent before a signal.
+// report them honestly. When a signal or a rate limit stopped the run,
+// `notPushed` names the files left behind, `unconfirmed` those that may have
+// been saved, and `pushed` (signal only) those sent.
 interface PushAbort {
   headline: string;
   unattempted: number;
   pushed: string[];
   notPushed: string[];
+  unconfirmed: string[];
   exitCode: number;
 }
 
@@ -244,12 +248,14 @@ const pushFile = async (
   stopSignal: StopSignal,
 ): Promise<PushResult> => {
   let placement: VaultPlacement | null = null;
+  let requestSent = false;
 
   try {
     const { title, content, tags, tagsLineUnparseable } = load();
     warnIfTagsLineUnparseable(filePath, tagsLineUnparseable);
 
     placement = locate();
+    requestSent = true;
 
     const record = await createRecord(title, content, tags, placement);
 
@@ -257,7 +263,7 @@ const pushFile = async (
       releaseFromLedger(placement);
       const message = `Failed to push "${filePath}".`;
       console.error(chalk.redBright(sanitizeForTerminal(message)));
-      return { filePath, pushed: false, error: message };
+      return { filePath, pushed: false, error: message, mayHaveCreated: true };
     }
 
     // record.title/uuid come from the API response (untrusted, see terminal.ts),
@@ -277,6 +283,8 @@ const pushFile = async (
       releaseFromLedger(placement);
     }
 
+    const mayHaveCreated = requestSent && mayHaveCreatedRecord(error);
+
     // A timeout must abort the whole batch, not be logged per-file and
     // retried on the next one: 50 stalled files would otherwise burn
     // 50 × the timeout before reporting. `runPushCommand`'s catch reports it
@@ -294,13 +302,14 @@ const pushFile = async (
         filePath,
         pushed: false,
         error: describeSystemicFailure(error),
+        mayHaveCreated,
         systemicError: error,
       };
     }
 
     const message = describePushFailure(filePath, error, placement);
     console.error(chalk.redBright(sanitizeForTerminal(message)));
-    return { filePath, pushed: false, error: message };
+    return { filePath, pushed: false, error: message, mayHaveCreated };
   }
 };
 
@@ -397,17 +406,21 @@ const buildAbort = (
   results: PushResult[],
   unattempted: PushTarget[],
 ): PushAbort => {
-  const leftBehind = [
-    ...results.filter((result) => !result.pushed),
-    ...unattempted,
-  ].map((entry) => entry.filePath);
+  const failed = results.filter((result) => !result.pushed);
+  const unsaved = failed.filter((result) => !result.mayHaveCreated);
+  const listsLeftBehind = Boolean(signal) || systemicError?.isRateLimited;
   const sent = results.filter((result) => result.pushed);
+  const toPaths = (entries: { filePath: string }[]): string[] =>
+    entries.map((entry) => entry.filePath);
 
   return {
     headline: describeStop(filePath, systemicError, signal),
     unattempted: unattempted.length,
-    pushed: signal ? sent.map((result) => result.filePath) : [],
-    notPushed: signal || systemicError?.isRateLimited ? leftBehind : [],
+    pushed: signal ? toPaths(sent) : [],
+    notPushed: listsLeftBehind ? toPaths([...unsaved, ...unattempted]) : [],
+    unconfirmed: listsLeftBehind
+      ? toPaths(failed.filter((result) => result.mayHaveCreated))
+      : [],
     exitCode: (signal && SIGNAL_EXIT_CODES[signal]) || 1,
   };
 };
@@ -573,11 +586,15 @@ const reportSummary = (
     reportFileList("Not pushed", abort.notPushed, (line) =>
       console.error(chalk.redBright(line)),
     );
+    reportFileList(
+      "May have been pushed, check markpost before pushing again",
+      abort.unconfirmed,
+      (line) => console.error(chalk.yellow(line)),
+    );
   }
 
-  // `abort` always leaves a `pushed: false` result behind, so `failed` already
-  // covers it; it's named here too to make the abort-forces-failure intent
-  // explicit rather than incidental.
+  // A signal can stop a run whose every attempted file was pushed, so an abort
+  // must force the exit code even when nothing failed.
   if (failed > 0 || unresolvedCount > 0 || abort) {
     process.exitCode = abort?.exitCode ?? 1;
   }
