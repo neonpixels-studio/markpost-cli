@@ -128,6 +128,57 @@ describe("records requeue", () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it("stops on a rejected request shape", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    await rejectFor(UUID_A, 422);
+
+    await run([UUID_A, UUID_B]);
+
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(1);
+    expect(stderr()).toContain("HTTP 422");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("prints each result before sending the next request", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const printedBeforeRequest: number[] = [];
+    vi.mocked(sendRecordUpdate).mockImplementation(async (uuid) => {
+      printedBeforeRequest.push(vi.mocked(console.log).mock.calls.length);
+      return updatedRecord(uuid);
+    });
+
+    await run([UUID_A, UUID_B]);
+
+    expect(printedBeforeRequest).toEqual([0, 1]);
+  });
+
+  it("keeps stderr clean while waiting out a rate limit under --json", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue(null);
+    vi.mocked(sendRecordUpdate).mockRejectedValueOnce(await rateLimited());
+
+    await run([UUID_A, "--json"]);
+
+    expect(console.error).not.toHaveBeenCalled();
+    expect(JSON.parse(stdout())).toEqual({ requeued: 1, requested: 1 });
+  });
+
+  it("emits one JSON failure object when interrupted under --json", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue("SIGINT");
+    vi.mocked(sendRecordUpdate).mockRejectedValue(await rateLimited());
+
+    await run([UUID_A, UUID_B, "--json"]);
+
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(stderr()).failed).toHaveLength(2);
+    expect(process.exitCode).toBe(130);
+  });
+
   it("stops on a server error", async () => {
     const { sendRecordUpdate } = await import("#src/libs/records.js");
     await rejectFor(UUID_A, 503);

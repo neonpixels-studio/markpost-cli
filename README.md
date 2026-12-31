@@ -392,8 +392,8 @@ The API token needs the `records:write` scope. Duplicate uuids are collapsed,
 and one that is not uuid-shaped stops the command before any request.
 
 Each record is reported by uuid. An unknown uuid fails on its own and the rest
-continue; an auth, missing-scope, server, timeout, or network failure stops the
-run and reports the remaining uuids as not attempted. A rate limit (HTTP 429)
+continue; an auth, missing-scope, server, timeout, or network failure, or a
+rejected request (400/422), stops the run and reports the remaining uuids as not attempted. A rate limit (HTTP 429)
 is waited out and retried up to three times per record before it stops the run
 the same way. Any failure exits non-zero. `--json` prints `{ "requeued", "requested" }`; on failure it emits the
 standard failure object with `requeued`, `requested`, and `failed` (a list of

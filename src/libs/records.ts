@@ -925,11 +925,6 @@ export type UpdateRecordAttributes = {
   tags?: string[];
 };
 
-// Edits an existing record. The server may requeue an already `synced` record
-// to `pending` (and clear `syncedAt`) so the next sync run rewrites the on-disk
-// file (markpost#306); a tags-only edit does so only for a record with stored
-// frontmatter. The returned record's `status` is what the `records update`
-// command reports.
 // The PATCH itself, throwing every failure (a server rejection, a timeout, a
 // network error). Resolves null only for a 2xx with no record attributes.
 export const sendRecordUpdate = async (
@@ -955,6 +950,11 @@ export const sendRecordUpdate = async (
   return unwrapResourceAttributes(body);
 };
 
+// Edits an existing record. The server may requeue an already `synced` record
+// to `pending` (and clear `syncedAt`) so the next sync run rewrites the on-disk
+// file (markpost#306); a tags-only edit does so only for a record with stored
+// frontmatter. The returned record's `status` is what the `records update`
+// command reports.
 export const updateRecord = async (
   uuid: string,
   attributes: UpdateRecordAttributes,

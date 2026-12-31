@@ -5,6 +5,7 @@ import {
   ApiRequestError,
   describeApiError,
   describeRequestRejection,
+  isFatalRequestError,
   isPerRecordRejection,
   isSystemicApiFailure,
   MAX_RATE_LIMIT_RETRIES_PER_FILE,
@@ -57,12 +58,12 @@ const parseRequeueArgs = (args: string[]): string[] => {
   });
 };
 
-// A 404 is about this record only. Anything else thrown (auth, a missing scope,
-// rate limit, 5xx, timeout, no network) would recur for every later uuid.
+// A rejection such as a 404 is about this record only. Anything else thrown
+// (auth, a missing scope, rate limit, 5xx, timeout, no network) would recur for
+// every later uuid, as would a 400/422, since every request has the same body.
 const describeThrown = (uuid: string, error: unknown): RequeueFailedOutcome => {
-  const stopsRun = !isPerRecordRejection(error);
-  const describe = stopsRun ? describeApiError : describeRequestRejection;
-  const reason = sanitizeForTerminal(describe(error));
+  const stopsRun = !isPerRecordRejection(error) || isFatalRequestError(error);
+  const reason = sanitizeForTerminal(describeRequestRejection(error));
 
   if (!isSystemicApiFailure(error) || !error.isRateLimited) {
     return { uuid, reason, stopsRun };
@@ -137,32 +138,6 @@ const requeueWithRateLimitRetry = async (
   return requeueWithRateLimitRetry(uuid, json, retry + 1);
 };
 
-// One PATCH per record: the single-record endpoint answers an unknown uuid with
-// its own 404, so each result can be reported by name.
-const requeueEach = async (
-  uuids: string[],
-  json: boolean,
-): Promise<RequeueOutcome[]> => {
-  const outcomes: RequeueOutcome[] = [];
-
-  for (const uuid of uuids) {
-    const outcome = await requeueWithRateLimitRetry(uuid, json);
-    outcomes.push(outcome);
-
-    if ("stopsRun" in outcome && outcome.stopsRun) {
-      break;
-    }
-  }
-
-  const notAttempted = uuids.slice(outcomes.length).map((uuid) => ({
-    uuid,
-    reason: NOT_ATTEMPTED_REASON,
-    stopsRun: false,
-  }));
-
-  return [...outcomes, ...notAttempted];
-};
-
 const printOutcome = (outcome: RequeueOutcome): void => {
   if ("reason" in outcome) {
     console.error(
@@ -176,6 +151,46 @@ const printOutcome = (outcome: RequeueOutcome): void => {
       sanitizeForTerminal(`Requeued "${outcome.title}" (${outcome.uuid})`),
     ),
   );
+};
+
+// Printed as each result arrives, so a killed run still shows what it did.
+const reportProgress = (outcome: RequeueOutcome, json: boolean): void => {
+  if (json) {
+    return;
+  }
+
+  printOutcome(outcome);
+};
+
+const skipRemaining = (uuids: string[], json: boolean): RequeueOutcome[] => {
+  const skipped = uuids.map((uuid) => ({
+    uuid,
+    reason: NOT_ATTEMPTED_REASON,
+    stopsRun: false,
+  }));
+  skipped.forEach((outcome) => reportProgress(outcome, json));
+
+  return skipped;
+};
+
+// One PATCH per record: the single-record endpoint answers an unknown uuid with
+// its own 404, so each result can be reported by name.
+const requeueEach = async (
+  [uuid, ...remaining]: string[],
+  json: boolean,
+): Promise<RequeueOutcome[]> => {
+  if (!uuid) {
+    return [];
+  }
+
+  const outcome = await requeueWithRateLimitRetry(uuid, json);
+  reportProgress(outcome, json);
+
+  if ("stopsRun" in outcome && outcome.stopsRun) {
+    return [outcome, ...skipRemaining(remaining, json)];
+  }
+
+  return [outcome, ...(await requeueEach(remaining, json))];
 };
 
 const listFailures = (outcomes: RequeueOutcome[]): RequeueFailure[] =>
@@ -214,18 +229,20 @@ const reportFailures = (
 };
 
 const exitForInterruption = (outcomes: RequeueOutcome[]): void => {
-  outcomes.forEach((outcome) => {
-    if ("interruptedBy" in outcome && outcome.interruptedBy) {
-      process.exitCode = SIGNAL_EXIT_CODES[outcome.interruptedBy];
-    }
-  });
+  const interruptedBy = outcomes
+    .map((outcome) =>
+      "interruptedBy" in outcome ? outcome.interruptedBy : null,
+    )
+    .find(Boolean);
+
+  if (!interruptedBy) {
+    return;
+  }
+
+  process.exitCode = SIGNAL_EXIT_CODES[interruptedBy];
 };
 
 const reportOutcomes = (outcomes: RequeueOutcome[], json: boolean): void => {
-  if (!json) {
-    outcomes.forEach(printOutcome);
-  }
-
   const failed = listFailures(outcomes);
 
   if (failed.length > 0) {
