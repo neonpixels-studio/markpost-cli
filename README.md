@@ -52,8 +52,18 @@ markpost limits how many requests an account can make per minute. When a `push`
 is refused with `429`, it says on stderr how long it will wait (the server's
 `Retry-After`, at most 60 seconds, and 60 when the header is missing), then sends
 the same file again, up to 3 times. Press Ctrl-C during a wait to stop at once.
-If the retries run out, or you stop it, `push` lists the files that were not
-pushed and exits non-zero.
+If the retries run out, `push` lists the files that were not pushed and exits
+non-zero.
+
+### Stopping a `push`
+
+On `Ctrl-C` (or `SIGTERM`, or closing the terminal) `push` finishes the request
+in progress, starts no other, and lists the files that were pushed and the files
+that were not. It exits with the signal's code (130 for `Ctrl-C`, 143 for
+`SIGTERM`, 129 for a closed terminal, 149 for Ctrl+Break on Windows), even if
+the last file was already being sent. Press `Ctrl-C` a second time to exit at
+once: no lists or JSON summary are printed, and the request in progress may
+still create a record.
 
 ### Push JSON summary
 
@@ -98,8 +108,8 @@ HTTP 4xx) or it was never sent, look for the record in markpost before pushing
 that file again, or you may create a duplicate. A timeout, a server error, a
 dropped connection and a bare `Failed to push` can all follow a saved record.
 
-A run killed by a signal (Ctrl-C while a request is in flight, for example)
-prints no summary. Ctrl-C during a rate-limit wait does print one.
+A run [stopped by a signal](#stopping-a-push) prints the summary too: `pushed`
+holds what was sent, and `failed` and `notAttempted` what was not.
 
 `push --json` uses the [JSON failure contract](#json-failure-contract) only for
 usage mistakes, missing configuration and other failures before the run starts:

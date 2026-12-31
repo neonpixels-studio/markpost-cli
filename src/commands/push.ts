@@ -10,7 +10,11 @@ import {
   rethrowIfTimeout,
 } from "#src/libs/api.js";
 import { waitUnlessInterrupted } from "#src/libs/interruptible-wait.js";
-import { SIGNAL_EXIT_CODES } from "#src/libs/sync-signals.js";
+import {
+  installSyncShutdown,
+  SIGNAL_EXIT_CODES,
+} from "#src/libs/sync-signals.js";
+import type { ShutdownMessages } from "#src/libs/sync-signals.js";
 import { readMarkdown } from "#src/libs/markdown.js";
 import { resolveMarkdownInputs } from "#src/libs/files.js";
 import { checkConfig } from "#src/libs/config.js";
@@ -71,6 +75,12 @@ const PUSH_FLAGS = new Set([DRY_RUN_FLAG, JSON_FLAG]);
 
 const MS_PER_SECOND = 1000;
 
+const SHUTDOWN_MESSAGES: ShutdownMessages = {
+  stopping:
+    "Finishing the current request, then stopping. Press Ctrl-C again to exit now.",
+  exitingNow: "Exiting now. The request in progress may still create a record.",
+};
+
 // A leading `--` marks a long flag, not a path — used to reject a stray or
 // mistyped long flag before it's mistaken for a file to push. A genuine
 // dash-leading filename is still pushable after the OPTIONS_END separator below.
@@ -97,13 +107,17 @@ interface PushResult {
   systemicError?: ApiRequestError;
 }
 
-// Set only when a systemic failure stopped the run early. `unattempted` counts
-// the files never sent because of it, so the summary can report them honestly.
-// `notPushed` names every file left behind when a rate limit stopped the run.
+// The first signal that asked the run to stop, or null while none has.
+type StopSignal = () => NodeJS.Signals | null;
+
+// Set only when a systemic failure or a signal stopped the run early.
+// `unattempted` counts the files never sent because of it, so the summary can
+// report them honestly. `notPushed` names every file left behind when a signal
+// or a rate limit stopped the run, and `pushed` those sent before a signal.
 interface PushAbort {
-  reason: string;
-  filePath: string;
+  headline: string;
   unattempted: number;
+  pushed: string[];
   notPushed: string[];
   exitCode: number;
 }
@@ -225,11 +239,10 @@ const fileTarget = (filePath: string): PushTarget => ({
   locate: () => findVaultPlacement(filePath),
 });
 
-const pushFile = async ({
-  filePath,
-  load,
-  locate,
-}: PushTarget): Promise<PushResult> => {
+const pushFile = async (
+  { filePath, load, locate }: PushTarget,
+  stopSignal: StopSignal,
+): Promise<PushResult> => {
   let placement: VaultPlacement | null = null;
 
   try {
@@ -267,8 +280,11 @@ const pushFile = async ({
     // A timeout must abort the whole batch, not be logged per-file and
     // retried on the next one: 50 stalled files would otherwise burn
     // 50 × the timeout before reporting. `runPushCommand`'s catch reports it
-    // with a non-zero exit.
-    rethrowIfTimeout(error);
+    // with a non-zero exit. After a signal no file follows, so it is reported
+    // for this one and the lists of what was and was not pushed still print.
+    if (!stopSignal()) {
+      rethrowIfTimeout(error);
+    }
 
     // A systemic failure (auth/5xx/429) isn't this file's fault and will recur
     // for every other file, so hand it back for the batch to abort on rather
@@ -288,7 +304,8 @@ const pushFile = async ({
   }
 };
 
-// `interruptedBy` is set when a signal cut a rate-limit wait short.
+// `interruptedBy` is set when a signal cut a rate-limit wait short; one that
+// arrived during a request is read from the shutdown handler instead.
 interface PushAttempt extends PushResult {
   interruptedBy?: NodeJS.Signals;
 }
@@ -332,13 +349,15 @@ const readingOnce = (target: PushTarget): PushTarget => {
 // again cannot duplicate it. Every other outcome is returned as it is.
 const pushWithRateLimitRetry = async (
   target: PushTarget,
+  stopSignal: StopSignal,
   retry = 1,
 ): Promise<PushAttempt> => {
-  const result = await pushFile(target);
+  const result = await pushFile(target, stopSignal);
   const { systemicError } = result;
 
   if (
     !systemicError?.isRateLimited ||
+    stopSignal() ||
     retry > MAX_RATE_LIMIT_RETRIES_PER_FILE
   ) {
     return result;
@@ -352,37 +371,44 @@ const pushWithRateLimitRetry = async (
     return { ...result, interruptedBy };
   }
 
-  return pushWithRateLimitRetry(target, retry + 1);
+  return pushWithRateLimitRetry(target, stopSignal, retry + 1);
+};
+
+const describeStop = (
+  filePath: string,
+  systemicError: ApiRequestError | undefined,
+  signal: NodeJS.Signals | null,
+): string => {
+  if (!systemicError) {
+    return `Stopped by ${signal} after "${filePath}".`;
+  }
+
+  const reason =
+    signal && systemicError.isRateLimited
+      ? `Interrupted by ${signal} while rate limited`
+      : describeSystemicFailure(systemicError);
+
+  return `Aborted on "${filePath}": ${reason}.`;
 };
 
 const buildAbort = (
-  { filePath, interruptedBy }: PushAttempt,
-  systemicError: ApiRequestError,
+  { filePath, systemicError }: PushAttempt,
+  signal: NodeJS.Signals | null,
   results: PushResult[],
   unattempted: PushTarget[],
 ): PushAbort => {
   const leftBehind = [
     ...results.filter((result) => !result.pushed),
     ...unattempted,
-  ];
-  const abort: PushAbort = {
-    reason: describeSystemicFailure(systemicError),
-    filePath,
-    unattempted: unattempted.length,
-    notPushed: systemicError.isRateLimited
-      ? leftBehind.map((entry) => entry.filePath)
-      : [],
-    exitCode: 1,
-  };
-
-  if (!interruptedBy) {
-    return abort;
-  }
+  ].map((entry) => entry.filePath);
+  const sent = results.filter((result) => result.pushed);
 
   return {
-    ...abort,
-    reason: `Interrupted by ${interruptedBy} while rate limited`,
-    exitCode: SIGNAL_EXIT_CODES[interruptedBy] ?? abort.exitCode,
+    headline: describeStop(filePath, systemicError, signal),
+    unattempted: unattempted.length,
+    pushed: signal ? sent.map((result) => result.filePath) : [],
+    notPushed: signal || systemicError?.isRateLimited ? leftBehind : [],
+    exitCode: (signal && SIGNAL_EXIT_CODES[signal]) || 1,
   };
 };
 
@@ -403,10 +429,12 @@ const recordResult = (
 // A systemic failure stops the run immediately — the remaining files would all
 // hit the same wall, so firing those requests only wastes time and hammers a
 // server that's already failing (or rejecting an expired token). A rate limit
-// does that only once its retries are spent.
-const pushFiles = async (
+// does that only once its retries are spent. A signal stops it after the request
+// in progress.
+const pushInTurn = async (
   targets: PushTarget[],
   summary: PushSummary,
+  stopSignal: StopSignal,
 ): Promise<PushRun> => {
   recordPlanned(
     summary,
@@ -418,18 +446,18 @@ const pushFiles = async (
 
   for (const [index, target] of targets.entries()) {
     recordSending(summary, target.filePath);
-    const result = await pushWithRateLimitRetry(readingOnce(target));
+    const result = await pushWithRateLimitRetry(
+      readingOnce(target),
+      stopSignal,
+    );
     results.push(result);
     recordResult(summary, result);
 
-    if (result.systemicError) {
+    const signal = result.interruptedBy ?? stopSignal();
+
+    if (signal || result.systemicError) {
       const unattempted = targets.slice(index + 1);
-      const abort = buildAbort(
-        result,
-        result.systemicError,
-        results,
-        unattempted,
-      );
+      const abort = buildAbort(result, signal, results, unattempted);
       return { results, abort, total };
     }
   }
@@ -437,14 +465,41 @@ const pushFiles = async (
   return { results, abort: null, total };
 };
 
-const abortLine = (abort: PushAbort): string => {
-  const head = `Aborted on "${abort.filePath}": ${abort.reason}.`;
+// The whole batch is one pass of the signal handling `sync` uses: a first signal
+// is recorded for the loop to act on, a second exits at once.
+const pushFiles = async (
+  targets: PushTarget[],
+  summary: PushSummary,
+): Promise<PushRun> => {
+  let stopSignal: NodeJS.Signals | null = null;
+  // `push` holds no lock, so there is nothing to release.
+  const shutdown = installSyncShutdown({
+    release: () => {},
+    messages: SHUTDOWN_MESSAGES,
+    onStopRequest: (signal) => {
+      stopSignal ??= signal;
+    },
+  });
+  let run: PushRun = { results: [], abort: null, total: targets.length };
 
-  if (abort.unattempted === 0) {
-    return head;
+  try {
+    await shutdown.runPass(async () => {
+      run = await pushInTurn(targets, summary, () => stopSignal);
+      return false;
+    });
+  } finally {
+    shutdown.dispose();
   }
 
-  return `${head} ${abort.unattempted} file(s) not attempted.`;
+  return run;
+};
+
+const abortLine = (abort: PushAbort): string => {
+  if (abort.unattempted === 0) {
+    return abort.headline;
+  }
+
+  return `${abort.headline} ${abort.unattempted} file(s) not attempted.`;
 };
 
 // The push dry run mirrors sync's --dry-run output style (a yellow preview
@@ -481,14 +536,18 @@ const reportPushDryRun = (
   process.exitCode = 1;
 };
 
-const reportNotPushed = (filePaths: string[]): void => {
+const reportFileList = (
+  label: string,
+  filePaths: string[],
+  print: (line: string) => void,
+): void => {
   if (filePaths.length === 0) {
     return;
   }
 
-  console.error(chalk.redBright(`Not pushed (${filePaths.length} file(s)):`));
+  print(`${label} (${filePaths.length} file(s)):`);
   filePaths.forEach((filePath) => {
-    console.error(chalk.redBright(sanitizeForTerminal(`  -> ${filePath}`)));
+    print(sanitizeForTerminal(`  -> ${filePath}`));
   });
 };
 
@@ -504,11 +563,16 @@ const reportSummary = (
   console.log(chalk.dim(`Pushed ${succeeded}/${total} file(s) successfully.`));
 
   if (abort) {
-    // abort.filePath and abort.reason (a server-classified failure) are both
+    // The headline's file path and server-classified failure are both
     // untrusted, so sanitize the composed line like the per-file output above.
     console.error(chalk.redBright(sanitizeForTerminal(abortLine(abort))));
     recordError(summary, abortLine(abort));
-    reportNotPushed(abort.notPushed);
+    reportFileList("Pushed", abort.pushed, (line) =>
+      console.log(chalk.greenBright(line)),
+    );
+    reportFileList("Not pushed", abort.notPushed, (line) =>
+      console.error(chalk.redBright(line)),
+    );
   }
 
   // `abort` always leaves a `pushed: false` result behind, so `failed` already

@@ -125,6 +125,29 @@ describe("installSyncShutdown", () => {
     await passResult;
   });
 
+  it("reports the stop request and logs the caller's messages", () => {
+    const exit = vi.fn() as unknown as (code: number) => never;
+    const log = vi.fn();
+    const onStopRequest = vi.fn();
+    const messages = { stopping: "stopping", exitingNow: "leaving" };
+    const shutdown = installSyncShutdown({
+      release: vi.fn(),
+      exit,
+      log,
+      messages,
+      onStopRequest,
+    });
+    disposers.push(shutdown.dispose);
+    void shutdown.runPass(openPass().pass);
+
+    process.emit("SIGTERM", "SIGTERM");
+    process.emit("SIGINT", "SIGINT");
+
+    expect(onStopRequest.mock.calls).toEqual([["SIGTERM"]]);
+    expect(log.mock.calls).toEqual([["stopping"], ["leaving"]]);
+    expect(exit).toHaveBeenCalledWith(130);
+  });
+
   it("passes the scheduler's decision through when no signal arrived", async () => {
     const { shutdown } = install();
 
