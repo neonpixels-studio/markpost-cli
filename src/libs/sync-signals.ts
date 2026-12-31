@@ -2,7 +2,8 @@
 // written files must reach the server step that settles them, or the next run
 // sees those records as pending and writes `-2` duplicates. So a first signal
 // during a pass only asks the pass to wind down; between passes there is
-// nothing to settle and the process leaves at once.
+// nothing to settle and the process leaves at once. `push` runs its requests as
+// one such pass, so a first signal lets the request in progress finish.
 
 // Conventional shell exit codes for death by signal (128 + signal number).
 export const SIGNAL_EXIT_CODES: Record<string, number> = {
@@ -57,17 +58,31 @@ export const NO_SHUTDOWN: SyncShutdown = {
   dispose: () => {},
 };
 
+// What each signal that does not end the process at once says on stderr.
+export type ShutdownMessages = { stopping: string; exitingNow: string };
+
+const SYNC_MESSAGES: ShutdownMessages = {
+  stopping:
+    "Finishing the current pass, then stopping. Press Ctrl-C again to exit now.",
+  exitingNow: "Exiting now. Records already written may be written again.",
+};
+
 export type SyncShutdownOptions = {
   // Frees whatever the sync holds (its lock) right before the process exits.
   release: () => void;
   exit?: (code: number) => never;
   log?: (message: string) => void;
+  messages?: ShutdownMessages;
+  // Told the signal that asked the running pass to stop.
+  onStopRequest?: (signal: NodeJS.Signals) => void;
 };
 
 export const installSyncShutdown = ({
   release,
   exit = (code) => process.exit(code),
   log = (message) => console.error(message),
+  messages = SYNC_MESSAGES,
+  onStopRequest = () => {},
 }: SyncShutdownOptions): SyncShutdown => {
   let passRunning = false;
   let stopRequested = false;
@@ -92,14 +107,13 @@ export const installSyncShutdown = ({
     // A terminal close can deliver SIGHUP more than once; that is not the user
     // asking to abandon the pass.
     if (stopRequested && signal !== "SIGHUP") {
-      log("Exiting now. Records already written may be written again.");
+      log(messages.exitingNow);
       return leaveNow(signalExitCode);
     }
 
     stopRequested = true;
-    log(
-      "Finishing the current pass, then stopping. Press Ctrl-C again to exit now.",
-    );
+    onStopRequest(signal);
+    log(messages.stopping);
   };
 
   // Take sole ownership of these signals. `when-exit` (pulled in by `conf`,
