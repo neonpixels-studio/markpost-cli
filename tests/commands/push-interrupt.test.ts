@@ -194,6 +194,28 @@ describe("markpost push stopped by a signal", () => {
     },
   );
 
+  it("does not call a request whose connection was lost not pushed", async () => {
+    const { createRecord, runPushCommand } = await load();
+    createRecord.mockImplementation(async (title) => {
+      if (title !== "b.md") {
+        return recordFor(title);
+      }
+
+      process.emit("SIGINT", "SIGINT");
+      return null;
+    });
+
+    await runPushCommand(FILES);
+
+    expect(linesOf(console.error).slice(-4)).toEqual([
+      "Not pushed (1 file(s)):",
+      "  -> c.md",
+      "May have been pushed, check markpost before pushing again (1 file(s)):",
+      "  -> b.md",
+    ]);
+    expect(process.exitCode).toBe(130);
+  });
+
   it("counts a file that could not be read after the signal as not pushed", async () => {
     const { createRecord, runPushCommand } = await load();
     const { readMarkdown } = await import("#src/libs/markdown.js");

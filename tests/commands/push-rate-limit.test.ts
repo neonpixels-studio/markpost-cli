@@ -242,6 +242,22 @@ describe("runPushCommand when the API rate limits it", () => {
     ]);
   });
 
+  it("lists an earlier lost request apart once the retries run out", async () => {
+    const { createRecord, runPushCommand, rateLimit } = await load();
+    createRecord.mockResolvedValueOnce(null).mockRejectedValue(rateLimit());
+
+    const run = runPushCommand(["a.md", "b.md"]);
+    await vi.runAllTimersAsync();
+    await run;
+
+    expect(errorLines().slice(-4)).toEqual([
+      "Not pushed (1 file(s)):",
+      "  -> b.md",
+      "May have been pushed, check markpost before pushing again (1 file(s)):",
+      "  -> a.md",
+    ]);
+  });
+
   it.each([
     ["SIGINT", 130],
     ["SIGTERM", 143],

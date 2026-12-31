@@ -53,7 +53,8 @@ is refused with `429`, it says on stderr how long it will wait (the server's
 `Retry-After`, at most 60 seconds, and 60 when the header is missing), then sends
 the same file again, up to 3 times. Press Ctrl-C during a wait to stop at once.
 If the retries run out, `push` lists the files that were not pushed and exits
-non-zero.
+non-zero. A file whose earlier request may have been saved is listed separately
+as "May have been pushed": check markpost before pushing it again.
 
 ### Stopping a `push`
 
