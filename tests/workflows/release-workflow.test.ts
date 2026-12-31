@@ -20,6 +20,11 @@ const ciWorkflow = readFileSync(
   "utf-8",
 );
 
+const smokeTestScript = readFileSync(
+  `${REPO_ROOT}scripts/smoke-test-pack.sh`,
+  "utf-8",
+);
+
 // Splits the `jobs:` block into `{ name: body }` using the 2-space job keys.
 function jobBodies(): Record<string, string> {
   const jobsBlock = workflow.split(/^jobs:\n/m)[1] ?? "";
@@ -179,6 +184,29 @@ describe("release workflow", () => {
     );
   });
 
+  it("runs no dependency install scripts in the verify job", () => {
+    const installs = [...jobBodies().verify.matchAll(/\bnpm ci\b.*$/gm)].map(
+      (match) => match[0],
+    );
+    expect(installs).toEqual(["npm ci --ignore-scripts"]);
+  });
+
+  it.each([
+    ["scripts/smoke-test-pack.sh", smokeTestScript],
+    [".github/workflows/ci.yml", ciWorkflow],
+  ])("smoke-tests the packed CLI safely in %s", (_path, source) => {
+    const installs = [...source.matchAll(/^\s*npm install -g .*$/gm)].map(
+      (match) => match[0].trim(),
+    );
+    expect(installs).toEqual([
+      'npm install -g --ignore-scripts "${tarballs[0]}"',
+    ]);
+    // Packing must keep scripts on: prepack is what builds dist/.
+    expect(source).toContain('npm pack --pack-destination "$pack_dir"\n');
+    expect(source).toContain("installed_version=$(markpost --version)");
+    expect(source).toContain('"$installed_version"');
+  });
+
   it("uploads the smoke-tested tarball from the verify job", () => {
     const verify = jobBodies().verify;
     const smokeTest = verify.indexOf("bash scripts/smoke-test-pack.sh");
@@ -191,13 +219,9 @@ describe("release workflow", () => {
   });
 
   it("uploads from the directory the smoke-test script packs into", () => {
-    const script = readFileSync(
-      `${REPO_ROOT}scripts/smoke-test-pack.sh`,
-      "utf-8",
-    );
-    expect(script).toContain('pack_dir="$temp_dir/pack"');
-    expect(script).toContain('temp_dir="${RUNNER_TEMP:-');
-    expect(script).not.toMatch(/rm -rf[^\n]*pack/);
+    expect(smokeTestScript).toContain('pack_dir="$temp_dir/pack"');
+    expect(smokeTestScript).toContain('temp_dir="${RUNNER_TEMP:-');
+    expect(smokeTestScript).not.toMatch(/rm -rf[^\n]*pack/);
   });
 
   it("publishes the downloaded tarball file, not the working tree", () => {

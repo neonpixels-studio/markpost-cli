@@ -96,7 +96,9 @@ jobs:
         run: node scripts/check-release-tag.mjs "v$VERSION"
         env:
           VERSION: ${{ needs.select-mode.outputs.version }}
-      - run: npm ci
+      # No dependency install scripts run in the job that builds the published
+      # tarball. `npm pack` still runs this package's own prepack build.
+      - run: npm ci --ignore-scripts
       - run: npm run lint:ci
       - run: npm run typecheck
       - run: npm run test:ci
