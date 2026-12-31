@@ -912,12 +912,14 @@ export const fetchRecord = async (
   }
 };
 
-// The attributes `markpost records update` may edit via the single-record
-// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): title, content
-// and/or tags (the whole list is replaced; `[]` clears it). `syncedAt` is deliberately never part of this type — the endpoint
+// The attributes the CLI may send to the single-record
+// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): `records
+// update` edits title, content and/or tags (the whole list is replaced; `[]`
+// clears it), and `records requeue` sets status back to pending. `syncedAt` is deliberately never part of this type — the endpoint
 // rejects a client-supplied value with a 422 (mirroring the bulk endpoint's
 // own contract, see buildBulkRecordPayload above) and stamps it itself.
 export type UpdateRecordAttributes = {
+  status?: typeof PENDING_STATUS;
   title?: string;
   content?: string;
   tags?: string[];
