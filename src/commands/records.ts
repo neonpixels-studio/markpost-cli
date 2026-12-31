@@ -53,19 +53,24 @@ import {
   DELETIONS_USAGE,
   runDeletionsCommand,
 } from "#src/commands/deletions.js";
+import { runRequeueCommand } from "#src/commands/requeue.js";
+import { parseUuidArguments } from "#src/libs/uuid-arguments.js";
 
 const LIST_SUBCOMMAND = "list";
 const UPDATE_SUBCOMMAND = "update";
 const DELETE_SUBCOMMAND = "delete";
 const DELETIONS_SUBCOMMAND = "deletions";
+const REQUEUE_SUBCOMMAND = "requeue";
 
-export const USAGE = `Usage: markpost records <list|update|delete|deletions> [options]
+export const USAGE = `Usage: markpost records <list|update|delete|requeue|deletions> [options]
 
   list              List records, optionally filtered by source, status, tag, or search text
   update <uuid>     Edit an existing record's title, content and/or tags; the server
                     may requeue a synced record to pending (for resync)
   delete <uuid...>  Delete one or more records from the server. Asks to confirm
                     first (this cannot be undone); pass --yes to skip the prompt
+  requeue <uuid...> Set records back to pending so the next sync writes them
+                    again (needs the records:write scope)
   deletions         Find records deleted on the server and (with --apply) remove
                     the vault files this CLI wrote for them. Dry run by default
 
@@ -101,6 +106,17 @@ Delete options:
                     terminal, and with --json)
   --json            Print the deleted count as JSON instead of formatted text
 
+Requeue and files that still exist locally:
+  A file sync wrote and you have not changed is reused, not duplicated. For an
+  edited file, or one this CLI has no record of writing, your conflictStrategy
+  setting decides: suffix adds a -2 copy, skip leaves the record pending, and
+  overwrite adds a -2 copy for an edited file but REPLACES a file it has no
+  record of. With autoDelete on, sync deletes the record from the server once
+  written.
+
+Requeue options:
+  --json            Print the requeued count as JSON instead of formatted text
+
 ${DELETIONS_USAGE}`;
 
 const UPDATE_STDIN_TTY_ERROR =
@@ -123,6 +139,11 @@ export const runRecordsCommand = async (
 
   if (subcommand === DELETE_SUBCOMMAND) {
     await runDeleteCommand(args, json);
+    return;
+  }
+
+  if (subcommand === REQUEUE_SUBCOMMAND) {
+    await runRequeueCommand(args, json, USAGE);
     return;
   }
 
@@ -687,37 +708,10 @@ const runUpdateCommand = async (
   }
 };
 
-// markpost validates every uuid in a bulk DELETE against this shape
-// (server/utils/uuid.ts) and rejects the WHOLE request with a 422 if any one
-// fails, so the CLI checks first and sends nothing rather than fail a chunk.
-const UUID_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const MAX_INVALID_UUIDS_SHOWN = 5;
-
-// Argv is untrusted (xargs over a file, say): sanitize before echoing it, and
-// cap the list so a large bad input doesn't flood stderr.
-const describeInvalidUuids = (invalid: string[]): string => {
-  const shown = invalid
-    .slice(0, MAX_INVALID_UUIDS_SHOWN)
-    .map((uuid) => `"${sanitizeForTerminal(uuid)}"`)
-    .join(", ");
-  const hidden = invalid.length - MAX_INVALID_UUIDS_SHOWN;
-  const more = hidden > 0 ? ` and ${hidden} more` : "";
-
-  return `Not a valid record uuid: ${shown}${more}. Nothing was deleted.`;
-};
-
 type DeleteRecordsArgs = {
   uuids: string[];
   skipConfirm: boolean;
 };
-
-// Lowercases before deduping so the same record typed in two cases counts
-// once; markpost generates lowercase uuids.
-const dedupeUuids = (uuids: string[]): string[] => [
-  ...new Set(uuids.map((uuid) => uuid.toLowerCase())),
-];
 
 // positionals[0] is the `delete` subcommand itself, mirroring parseUpdateArgs.
 const parseDeleteArgs = (args: string[]): DeleteRecordsArgs => {
@@ -732,19 +726,12 @@ const parseDeleteArgs = (args: string[]): DeleteRecordsArgs => {
 
   const [, ...rawUuids] = positionals;
 
-  if (rawUuids.length === 0) {
-    throw new Error(
-      "No uuid given. Usage: markpost records delete <uuid...> [--yes]",
-    );
-  }
+  const uuids = parseUuidArguments(rawUuids, {
+    usageLine: "markpost records delete <uuid...> [--yes]",
+    nothingDone: "Nothing was deleted.",
+  });
 
-  const invalid = rawUuids.filter((uuid) => !UUID_PATTERN.test(uuid));
-
-  if (invalid.length > 0) {
-    throw new Error(describeInvalidUuids(invalid));
-  }
-
-  return { uuids: dedupeUuids(rawUuids), skipConfirm: Boolean(values.yes) };
+  return { uuids, skipConfirm: Boolean(values.yes) };
 };
 
 // The prompt reads from and renders to a TTY, so a redirected run would hang
