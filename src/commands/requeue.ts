@@ -1,11 +1,17 @@
 import { parseArgs } from "node:util";
 import chalk from "chalk";
-import { PENDING_STATUS, updateRecord } from "#src/libs/records.js";
+import { PENDING_STATUS, sendRecordUpdate } from "#src/libs/records.js";
 import {
+  ApiRequestError,
   describeApiError,
   describeRequestRejection,
   isPerRecordRejection,
+  isSystemicApiFailure,
+  MAX_RATE_LIMIT_RETRIES_PER_FILE,
+  rateLimitWaitMs,
 } from "#src/libs/api.js";
+import { waitUnlessInterrupted } from "#src/libs/interruptible-wait.js";
+import { SIGNAL_EXIT_CODES } from "#src/libs/sync-signals.js";
 import { checkConfig } from "#src/libs/config.js";
 import { failWithMessage } from "#src/libs/errors.js";
 import {
@@ -17,12 +23,21 @@ import { sanitizeForTerminal } from "#src/libs/terminal.js";
 import { parseOrFailWithUsage } from "#src/libs/usage.js";
 import { parseUuidArguments } from "#src/libs/uuid-arguments.js";
 
-const NOT_ATTEMPTED_REASON = "not attempted after an earlier systemic failure";
-const REQUEST_FAILED_REASON = "the request failed";
+const NOT_ATTEMPTED_REASON = "not attempted because the run stopped early";
+const NO_RECORD_REASON = "the server returned no record";
+const NOT_PENDING_REASON = "the server did not set the record to pending";
+const MS_PER_SECOND = 1000;
 
-type RequeueOutcome =
-  | { uuid: string; title: string }
-  | { uuid: string; reason: string; systemic: boolean };
+type RequeueFailedOutcome = {
+  uuid: string;
+  reason: string;
+  // The failure would recur for every later uuid, so the run stops.
+  stopsRun: boolean;
+  rateLimit?: ApiRequestError;
+  interruptedBy?: NodeJS.Signals;
+};
+
+type RequeueOutcome = { uuid: string; title: string } | RequeueFailedOutcome;
 
 type RequeueFailure = { uuid: string; reason: string };
 
@@ -42,26 +57,84 @@ const parseRequeueArgs = (args: string[]): string[] => {
   });
 };
 
-const attemptRequeue = async (
-  uuid: string,
-  json: boolean,
-): Promise<RequeueOutcome> => {
+// A 404 is about this record only. Anything else thrown (auth, a missing scope,
+// rate limit, 5xx, timeout, no network) would recur for every later uuid.
+const describeThrown = (uuid: string, error: unknown): RequeueFailedOutcome => {
+  const stopsRun = !isPerRecordRejection(error);
+  const describe = stopsRun ? describeApiError : describeRequestRejection;
+  const reason = sanitizeForTerminal(describe(error));
+
+  if (!isSystemicApiFailure(error) || !error.isRateLimited) {
+    return { uuid, reason, stopsRun };
+  }
+
+  return { uuid, reason, stopsRun, rateLimit: error };
+};
+
+const attemptRequeue = async (uuid: string): Promise<RequeueOutcome> => {
   try {
-    const updated = await updateRecord(uuid, { status: PENDING_STATUS }, json);
+    const updated = await sendRecordUpdate(uuid, { status: PENDING_STATUS });
 
     if (!updated) {
-      return { uuid, reason: REQUEST_FAILED_REASON, systemic: false };
+      return { uuid, reason: NO_RECORD_REASON, stopsRun: false };
+    }
+
+    if (updated.status !== PENDING_STATUS) {
+      return { uuid, reason: NOT_PENDING_REASON, stopsRun: false };
     }
 
     return { uuid, title: updated.title };
   } catch (error) {
-    // A 404 is about this record only. Anything else thrown (auth, a missing
-    // scope, rate limit, 5xx, timeout) would recur for every later uuid.
-    const systemic = !isPerRecordRejection(error);
-    const describe = systemic ? describeApiError : describeRequestRejection;
-
-    return { uuid, reason: sanitizeForTerminal(describe(error)), systemic };
+    return describeThrown(uuid, error);
   }
+};
+
+// Silent under --json, where stderr carries only the failure object.
+const announceRateLimitWait = (
+  waitMs: number,
+  retry: number,
+  json: boolean,
+): void => {
+  if (json) {
+    return;
+  }
+
+  const seconds = Math.ceil(waitMs / MS_PER_SECOND);
+
+  console.error(
+    chalk.yellow(
+      `Rate limited. Waiting ${seconds}s before retry ${retry} of ${MAX_RATE_LIMIT_RETRIES_PER_FILE} (Ctrl-C to stop).`,
+    ),
+  );
+};
+
+// Setting `pending` twice is harmless, so a 429 is waited out and sent again.
+const requeueWithRateLimitRetry = async (
+  uuid: string,
+  json: boolean,
+  retry = 1,
+): Promise<RequeueOutcome> => {
+  const outcome = await attemptRequeue(uuid);
+
+  if (!("rateLimit" in outcome) || !outcome.rateLimit) {
+    return outcome;
+  }
+
+  if (retry > MAX_RATE_LIMIT_RETRIES_PER_FILE) {
+    return outcome;
+  }
+
+  const waitMs = rateLimitWaitMs(outcome.rateLimit);
+  announceRateLimitWait(waitMs, retry, json);
+  const interruptedBy = await waitUnlessInterrupted(waitMs);
+
+  if (interruptedBy) {
+    const reason = `interrupted by ${interruptedBy} while rate limited`;
+
+    return { ...outcome, reason, interruptedBy };
+  }
+
+  return requeueWithRateLimitRetry(uuid, json, retry + 1);
 };
 
 // One PATCH per record: the single-record endpoint answers an unknown uuid with
@@ -73,10 +146,10 @@ const requeueEach = async (
   const outcomes: RequeueOutcome[] = [];
 
   for (const uuid of uuids) {
-    const outcome = await attemptRequeue(uuid, json);
+    const outcome = await requeueWithRateLimitRetry(uuid, json);
     outcomes.push(outcome);
 
-    if ("systemic" in outcome && outcome.systemic) {
+    if ("stopsRun" in outcome && outcome.stopsRun) {
       break;
     }
   }
@@ -84,7 +157,7 @@ const requeueEach = async (
   const notAttempted = uuids.slice(outcomes.length).map((uuid) => ({
     uuid,
     reason: NOT_ATTEMPTED_REASON,
-    systemic: false,
+    stopsRun: false,
   }));
 
   return [...outcomes, ...notAttempted];
@@ -110,14 +183,22 @@ const listFailures = (outcomes: RequeueOutcome[]): RequeueFailure[] =>
     "reason" in outcome ? [{ uuid: outcome.uuid, reason: outcome.reason }] : [],
   );
 
+// Each distinct cause once; the uuids skipped after a stop add none of their own.
+const summarizeReasons = (failed: RequeueFailure[]): string => {
+  const reasons = failed
+    .filter(({ reason }) => reason !== NOT_ATTEMPTED_REASON)
+    .map(({ reason }) => reason.replace(/\.$/, ""));
+
+  return [...new Set(reasons)].join("; ");
+};
+
 const reportFailures = (
   failed: RequeueFailure[],
   requested: number,
   json: boolean,
 ): void => {
   const requeued = requested - failed.length;
-  const reasons = [...new Set(failed.map(({ reason }) => reason))].join("; ");
-  const message = `Requeued ${requeued} of ${requested} requested record(s). Failed: ${reasons}. Re-run to retry (requeuing a record twice is harmless).`;
+  const message = `Requeued ${requeued} of ${requested} requested record(s). Failed: ${summarizeReasons(failed)}. Re-run to retry (requeuing a record twice is harmless).`;
 
   if (!json) {
     failWithMessage(message);
@@ -132,6 +213,14 @@ const reportFailures = (
   });
 };
 
+const exitForInterruption = (outcomes: RequeueOutcome[]): void => {
+  outcomes.forEach((outcome) => {
+    if ("interruptedBy" in outcome && outcome.interruptedBy) {
+      process.exitCode = SIGNAL_EXIT_CODES[outcome.interruptedBy];
+    }
+  });
+};
+
 const reportOutcomes = (outcomes: RequeueOutcome[], json: boolean): void => {
   if (!json) {
     outcomes.forEach(printOutcome);
@@ -141,6 +230,7 @@ const reportOutcomes = (outcomes: RequeueOutcome[], json: boolean): void => {
 
   if (failed.length > 0) {
     reportFailures(failed, outcomes.length, json);
+    exitForInterruption(outcomes);
     return;
   }
 

@@ -930,29 +930,38 @@ export type UpdateRecordAttributes = {
 // file (markpost#306); a tags-only edit does so only for a record with stored
 // frontmatter. The returned record's `status` is what the `records update`
 // command reports.
+// The PATCH itself, throwing every failure (a server rejection, a timeout, a
+// network error). Resolves null only for a 2xx with no record attributes.
+export const sendRecordUpdate = async (
+  uuid: string,
+  attributes: UpdateRecordAttributes,
+): Promise<Record | null> => {
+  const body = (await authedRequest(
+    `/api/records/${encodeURIComponent(uuid)}`,
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/vnd.api+json",
+      },
+      body: JSON.stringify({
+        data: {
+          type: "records",
+          attributes,
+        },
+      }),
+    },
+  )) as RecordApiResponse;
+
+  return unwrapResourceAttributes(body);
+};
+
 export const updateRecord = async (
   uuid: string,
   attributes: UpdateRecordAttributes,
   json = false,
 ): Promise<Record | null> => {
   try {
-    const body = (await authedRequest(
-      `/api/records/${encodeURIComponent(uuid)}`,
-      {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/vnd.api+json",
-        },
-        body: JSON.stringify({
-          data: {
-            type: "records",
-            attributes,
-          },
-        }),
-      },
-    )) as RecordApiResponse;
-
-    return unwrapResourceAttributes(body);
+    return await sendRecordUpdate(uuid, attributes);
   } catch (error) {
     // Mirrors fetchRecord: any server rejection is re-thrown so the command
     // reports the real cause, including the server's detail for a per-record

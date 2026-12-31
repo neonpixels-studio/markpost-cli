@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("#src/libs/config.js", () => ({ checkConfig: vi.fn() }));
 vi.mock("#src/libs/records.js", () => ({
   PENDING_STATUS: "pending",
-  updateRecord: vi.fn(),
+  sendRecordUpdate: vi.fn(),
+}));
+vi.mock("#src/libs/interruptible-wait.js", () => ({
+  waitUnlessInterrupted: vi.fn(),
 }));
 vi.mock("chalk", () => ({
   default: {
@@ -34,8 +37,8 @@ describe("records requeue", () => {
     process.exitCode = undefined;
     const { checkConfig } = await import("#src/libs/config.js");
     vi.mocked(checkConfig).mockResolvedValue(true);
-    const { updateRecord } = await import("#src/libs/records.js");
-    vi.mocked(updateRecord).mockImplementation(async (uuid) =>
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    vi.mocked(sendRecordUpdate).mockImplementation(async (uuid) =>
       updatedRecord(uuid),
     );
   });
@@ -50,13 +53,13 @@ describe("records requeue", () => {
   };
 
   const rejectFor = async (failingUuid: string, status: number) => {
-    const { updateRecord } = await import("#src/libs/records.js");
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
     const { ApiRequestError } = await import("#src/libs/api.js");
     const detail =
       status === 404
         ? "Not Found: No record was found for the given uuid."
         : "Forbidden: This token does not have the required `records:write` scope.";
-    vi.mocked(updateRecord).mockImplementation(async (uuid) => {
+    vi.mocked(sendRecordUpdate).mockImplementation(async (uuid) => {
       if (uuid === failingUuid) {
         throw new ApiRequestError(detail, status);
       }
@@ -69,13 +72,13 @@ describe("records requeue", () => {
   const stdout = () => vi.mocked(console.log).mock.calls.flat().join("\n");
 
   it("sets each record back to pending once and reports each", async () => {
-    const { updateRecord } = await import("#src/libs/records.js");
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
 
     await run([UUID_A, UUID_B, UUID_A.toUpperCase()]);
 
-    expect(vi.mocked(updateRecord).mock.calls).toEqual([
-      [UUID_A, { status: "pending" }, false],
-      [UUID_B, { status: "pending" }, false],
+    expect(vi.mocked(sendRecordUpdate).mock.calls).toEqual([
+      [UUID_A, { status: "pending" }],
+      [UUID_B, { status: "pending" }],
     ]);
     expect(stdout()).toContain(`Requeued "Note 1" (${UUID_A})`);
     expect(stdout()).toContain(`Requeued "Note 2" (${UUID_B})`);
@@ -97,40 +100,108 @@ describe("records requeue", () => {
   });
 
   it("stops on a missing scope and names it", async () => {
-    const { updateRecord } = await import("#src/libs/records.js");
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
     await rejectFor(UUID_A, 403);
 
     await run([UUID_A, UUID_B]);
 
-    expect(updateRecord).toHaveBeenCalledTimes(1);
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(1);
     expect(stderr()).toContain("`records:write` scope");
     expect(stderr()).toContain(
-      `Failed to requeue ${UUID_B}: not attempted after an earlier systemic failure`,
+      `Failed to requeue ${UUID_B}: not attempted because the run stopped early`,
     );
     expect(process.exitCode).toBe(1);
   });
 
-  it("stops on a timeout", async () => {
-    const { updateRecord } = await import("#src/libs/records.js");
-    vi.mocked(updateRecord).mockRejectedValue(new Error("timed out"));
+  it.each([
+    ["a timeout", new Error("timed out")],
+    ["no network", new TypeError("fetch failed")],
+  ])("stops on %s and reports the cause", async (_name, failure) => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    vi.mocked(sendRecordUpdate).mockRejectedValue(failure);
 
     await run([UUID_A, UUID_B]);
 
-    expect(updateRecord).toHaveBeenCalledTimes(1);
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(1);
+    expect(stderr()).toContain(failure.message);
     expect(stderr()).toContain("Requeued 0 of 2");
     expect(process.exitCode).toBe(1);
   });
 
-  it("carries on when one request fails without a server answer", async () => {
-    const { updateRecord } = await import("#src/libs/records.js");
-    vi.mocked(updateRecord).mockResolvedValueOnce(null);
+  it("stops on a server error", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    await rejectFor(UUID_A, 503);
 
     await run([UUID_A, UUID_B]);
 
-    expect(updateRecord).toHaveBeenCalledTimes(2);
-    expect(stderr()).toContain(
-      `Failed to requeue ${UUID_A}: the request failed`,
-    );
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(1);
+  });
+
+  const rateLimited = async () => {
+    const { ApiRequestError } = await import("#src/libs/api.js");
+
+    return new ApiRequestError("Too many requests", 429, 5000);
+  };
+
+  it("waits out a rate limit and retries the same record", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue(null);
+    vi.mocked(sendRecordUpdate).mockRejectedValueOnce(await rateLimited());
+
+    await run([UUID_A]);
+
+    expect(waitUnlessInterrupted).toHaveBeenCalledWith(5000);
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(2);
+    expect(stderr()).toContain("Waiting 5s before retry 1 of 3");
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("stops once the rate-limit retries are spent", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue(null);
+    vi.mocked(sendRecordUpdate).mockRejectedValue(await rateLimited());
+
+    await run([UUID_A, UUID_B]);
+
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(4);
+    expect(stderr()).toContain("Rate limited (HTTP 429)");
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("reports what it did when a rate-limit wait is interrupted", async () => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    const { waitUnlessInterrupted } =
+      await import("#src/libs/interruptible-wait.js");
+    vi.mocked(waitUnlessInterrupted).mockResolvedValue("SIGINT");
+    vi.mocked(sendRecordUpdate).mockRejectedValue(await rateLimited());
+
+    await run([UUID_A, UUID_B]);
+
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(1);
+    expect(stderr()).toContain("interrupted by SIGINT while rate limited");
+    expect(process.exitCode).toBe(130);
+  });
+
+  it.each([
+    ["no record", null, "the server returned no record"],
+    [
+      "a record that is not pending",
+      { ...updatedRecord(UUID_A), status: "synced" },
+      "the server did not set the record to pending",
+    ],
+  ])("fails that record alone for %s", async (_name, response, reason) => {
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
+    vi.mocked(sendRecordUpdate).mockResolvedValueOnce(response);
+
+    await run([UUID_A, UUID_B]);
+
+    expect(sendRecordUpdate).toHaveBeenCalledTimes(2);
+    expect(stderr()).toContain(`Failed to requeue ${UUID_A}: ${reason}`);
     expect(process.exitCode).toBe(1);
   });
 
@@ -174,12 +245,12 @@ describe("records requeue", () => {
     ],
     [[UUID_A, "--yes"], "--yes"],
   ])("fails on usage without any request for %j", async (args, message) => {
-    const { updateRecord } = await import("#src/libs/records.js");
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
 
     await run(args);
 
     expect(stderr()).toContain(message);
-    expect(updateRecord).not.toHaveBeenCalled();
+    expect(sendRecordUpdate).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
   });
 
@@ -195,11 +266,11 @@ describe("records requeue", () => {
 
   it("does nothing when config is missing", async () => {
     const { checkConfig } = await import("#src/libs/config.js");
-    const { updateRecord } = await import("#src/libs/records.js");
+    const { sendRecordUpdate } = await import("#src/libs/records.js");
     vi.mocked(checkConfig).mockResolvedValue(false);
 
     await run([UUID_A]);
 
-    expect(updateRecord).not.toHaveBeenCalled();
+    expect(sendRecordUpdate).not.toHaveBeenCalled();
   });
 });
