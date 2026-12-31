@@ -27,7 +27,7 @@ const smokeTestScript = readFileSync(
 
 // Any command that can run a dependency's install script, not just `npm ci`.
 const INSTALL_COMMAND_PATTERN =
-  /\b(?:npm (?:ci|clean-install|i|in|it|add|install\S*|exec|x|rebuild)|npx|pnpm|yarn|bun|corepack)\b.*$/gm;
+  /\b(?:npm (?:-\S+ (?:[^-\s]\S* )??)*(?:ci|clean-install|i|in|it|add|install\S*|update|up|upgrade|link|ln|dedupe|ddp|exec|x|rebuild|rb)|npx|pnpm|yarn|bun|corepack)\b.*$/gm;
 
 function installCommands(source: string): string[] {
   return [...source.matchAll(INSTALL_COMMAND_PATTERN)].map((match) => match[0]);
@@ -204,20 +204,54 @@ describe("release workflow", () => {
   });
 
   it.each([
-    ["scripts/smoke-test-pack.sh", smokeTestScript],
-    [".github/workflows/ci.yml", ciWorkflow],
-  ])("smoke-tests the packed CLI safely in %s", (_path, source) => {
-    const installs = [...source.matchAll(/^\s*npm install -g .*$/gm)].map(
-      (match) => match[0].trim(),
-    );
-    expect(installs).toEqual([
-      'npm install -g --ignore-scripts "${tarballs[0]}"',
-    ]);
-    // Packing must keep scripts on: prepack is what builds dist/.
-    expect(source).toContain('npm pack --pack-destination "$pack_dir"\n');
-    expect(source).toContain("installed_version=$(markpost --version)");
-    expect(source).toContain('"$installed_version"');
+    "npm ci",
+    "npm i -g some-tool",
+    "npm update",
+    "npm link",
+    "npm dedupe",
+    "npm --prefix tools ci",
+    "npm --global install some-tool",
+    "npx some-tool",
+  ])("treats `%s` as an install command", (command) => {
+    expect(installCommands(command)).toEqual([command]);
   });
+
+  it.each(["npm run lint:ci", "npm pack --pack-destination out"])(
+    "does not treat `%s` as an install command",
+    (command) => {
+      expect(installCommands(command)).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      "scripts/smoke-test-pack.sh",
+      smokeTestScript,
+      /if \[ "\$installed_version" != "\$expected_version" \]; then\n[^\n]*\n\s+exit 1\nfi/,
+    ],
+    [
+      ".github/workflows/ci.yml",
+      ciWorkflow,
+      /\[ "\$installed_version" = "\$expected_version" \] \|\| \{[^\n]*exit 1; \}/,
+    ],
+  ])(
+    "smoke-tests the packed CLI safely in %s",
+    (_path, source, versionCheck) => {
+      const installs = [...source.matchAll(/^\s*npm install -g .*$/gm)].map(
+        (match) => match[0].trim(),
+      );
+      expect(installs).toEqual([
+        'npm install -g --ignore-scripts "${tarballs[0]}"',
+      ]);
+      // Packing must keep scripts on: prepack is what builds dist/.
+      expect(source).toContain('npm pack --pack-destination "$pack_dir"\n');
+      expect(source).toContain("installed_version=$(markpost --version)");
+      expect(source).toContain(
+        `expected_version=$(node -p 'require("./package.json").version')`,
+      );
+      expect(source).toMatch(versionCheck);
+    },
+  );
 
   it("uploads the smoke-tested tarball from the verify job", () => {
     const verify = jobBodies().verify;
