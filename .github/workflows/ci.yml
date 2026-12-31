@@ -46,9 +46,12 @@ jobs:
             echo "expected exactly one tarball in $pack_dir, found ${#tarballs[@]}: ${tarballs[*]:-none}"
             exit 1
           fi
-          npm install -g "${tarballs[0]}"
+          npm install -g --ignore-scripts "${tarballs[0]}"
           markpost --help > "$RUNNER_TEMP/help.txt" 2>&1 || { status=$?; echo "installed CLI exited $status — see output below"; cat "$RUNNER_TEMP/help.txt"; exit 1; }
           grep -q '^Usage: markpost <command>' "$RUNNER_TEMP/help.txt" || { echo "top-level usage line changed — update ci.yml or HELP_TEXT in src/index.ts"; cat "$RUNNER_TEMP/help.txt"; exit 1; }
+          expected_version=$(node -p 'require("./package.json").version')
+          installed_version=$(markpost --version) || { echo "installed CLI failed to print its version"; exit 1; }
+          [ "$installed_version" = "$expected_version" ] || { echo "installed CLI printed version '$installed_version', expected '$expected_version'"; exit 1; }
         env:
           # conf -> env-paths reads XDG_CONFIG_HOME on Linux only; this keeps the
           # help smoke test off any real config store. Revisit if runs-on changes.
