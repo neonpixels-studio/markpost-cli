@@ -25,6 +25,14 @@ const smokeTestScript = readFileSync(
   "utf-8",
 );
 
+// Any command that can run a dependency's install script, not just `npm ci`.
+const INSTALL_COMMAND_PATTERN =
+  /\b(?:npm (?:ci|clean-install|i|in|it|add|install\S*|exec|x|rebuild)|npx|pnpm|yarn|bun|corepack)\b.*$/gm;
+
+function installCommands(source: string): string[] {
+  return [...source.matchAll(INSTALL_COMMAND_PATTERN)].map((match) => match[0]);
+}
+
 // Splits the `jobs:` block into `{ name: body }` using the 2-space job keys.
 function jobBodies(): Record<string, string> {
   const jobsBlock = workflow.split(/^jobs:\n/m)[1] ?? "";
@@ -184,14 +192,15 @@ describe("release workflow", () => {
     );
   });
 
+  // The smoke-test script runs inside the verify job, so it is held to the
+  // same rule as the job's own steps.
   it("runs no dependency install scripts in the verify job", () => {
-    // Any command that can run a dependency's install script, not just `npm ci`.
-    const installs = [
-      ...jobBodies().verify.matchAll(
-        /\b(?:npm (?:ci|clean-install|i|in|it|add|install\S*|exec|x|rebuild)|npx|pnpm|yarn|bun|corepack)\b.*$/gm,
-      ),
-    ].map((match) => match[0]);
-    expect(installs).toEqual(["npm ci --ignore-scripts"]);
+    expect(installCommands(jobBodies().verify)).toEqual([
+      "npm ci --ignore-scripts",
+    ]);
+    expect(installCommands(smokeTestScript)).toEqual([
+      'npm install -g --ignore-scripts "${tarballs[0]}"',
+    ]);
   });
 
   it.each([
