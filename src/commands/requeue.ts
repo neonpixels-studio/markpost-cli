@@ -176,21 +176,22 @@ const skipRemaining = (uuids: string[], json: boolean): RequeueOutcome[] => {
 // One PATCH per record: the single-record endpoint answers an unknown uuid with
 // its own 404, so each result can be reported by name.
 const requeueEach = async (
-  [uuid, ...remaining]: string[],
+  uuids: string[],
   json: boolean,
 ): Promise<RequeueOutcome[]> => {
-  if (!uuid) {
-    return [];
+  const outcomes: RequeueOutcome[] = [];
+
+  for (const [index, uuid] of uuids.entries()) {
+    const outcome = await requeueWithRateLimitRetry(uuid, json);
+    reportProgress(outcome, json);
+    outcomes.push(outcome);
+
+    if ("stopsRun" in outcome && outcome.stopsRun) {
+      return [...outcomes, ...skipRemaining(uuids.slice(index + 1), json)];
+    }
   }
 
-  const outcome = await requeueWithRateLimitRetry(uuid, json);
-  reportProgress(outcome, json);
-
-  if ("stopsRun" in outcome && outcome.stopsRun) {
-    return [outcome, ...skipRemaining(remaining, json)];
-  }
-
-  return [outcome, ...(await requeueEach(remaining, json))];
+  return outcomes;
 };
 
 const listFailures = (outcomes: RequeueOutcome[]): RequeueFailure[] =>
