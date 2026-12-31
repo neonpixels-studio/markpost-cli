@@ -912,15 +912,42 @@ export const fetchRecord = async (
   }
 };
 
-// The attributes `markpost records update` may edit via the single-record
-// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): title, content
-// and/or tags (the whole list is replaced; `[]` clears it). `syncedAt` is deliberately never part of this type — the endpoint
+// The attributes the CLI may send to the single-record
+// PATCH /api/records/{uuid} (server/api/records/[uuid].patch.ts): `records
+// update` edits title, content and/or tags (the whole list is replaced; `[]`
+// clears it), and `records requeue` sets status back to pending. `syncedAt` is deliberately never part of this type — the endpoint
 // rejects a client-supplied value with a 422 (mirroring the bulk endpoint's
 // own contract, see buildBulkRecordPayload above) and stamps it itself.
 export type UpdateRecordAttributes = {
+  status?: typeof PENDING_STATUS;
   title?: string;
   content?: string;
   tags?: string[];
+};
+
+// The PATCH itself, throwing every failure (a server rejection, a timeout, a
+// network error). Resolves null only for a 2xx with no record attributes.
+export const sendRecordUpdate = async (
+  uuid: string,
+  attributes: UpdateRecordAttributes,
+): Promise<Record | null> => {
+  const body = (await authedRequest(
+    `/api/records/${encodeURIComponent(uuid)}`,
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/vnd.api+json",
+      },
+      body: JSON.stringify({
+        data: {
+          type: "records",
+          attributes,
+        },
+      }),
+    },
+  )) as RecordApiResponse;
+
+  return unwrapResourceAttributes(body);
 };
 
 // Edits an existing record. The server may requeue an already `synced` record
@@ -934,23 +961,7 @@ export const updateRecord = async (
   json = false,
 ): Promise<Record | null> => {
   try {
-    const body = (await authedRequest(
-      `/api/records/${encodeURIComponent(uuid)}`,
-      {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/vnd.api+json",
-        },
-        body: JSON.stringify({
-          data: {
-            type: "records",
-            attributes,
-          },
-        }),
-      },
-    )) as RecordApiResponse;
-
-    return unwrapResourceAttributes(body);
+    return await sendRecordUpdate(uuid, attributes);
   } catch (error) {
     // Mirrors fetchRecord: any server rejection is re-thrown so the command
     // reports the real cause, including the server's detail for a per-record
