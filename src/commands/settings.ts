@@ -6,6 +6,7 @@ import {
   ResolvedSyncSettings,
   SettingsReadResult,
 } from "#src/libs/settings.js";
+import { ApiRequestError, logApiFailure } from "#src/libs/api.js";
 import { checkConfig } from "#src/libs/config.js";
 import { failWithSubcommandUsage, failWithUsage } from "#src/libs/usage.js";
 import { failWithMessage, messageFromError } from "#src/libs/errors.js";
@@ -233,6 +234,15 @@ const serializeSettingsForJson = (
   conflictStrategy: settings.conflictStrategy,
 });
 
+// `fetchSettings` leaves a refused read (401/403) for its caller to report.
+const logRefusedRead = (deniedBy: ApiRequestError | undefined): void => {
+  if (!deniedBy) {
+    return;
+  }
+
+  logApiFailure("fetchSettings", deniedBy);
+};
+
 const getSettings = async (rest: string[], json: boolean): Promise<void> => {
   if (rest.length > 0) {
     failWithUsage("`settings get` takes no arguments.", USAGE, json);
@@ -241,10 +251,12 @@ const getSettings = async (rest: string[], json: boolean): Promise<void> => {
 
   const result = await fetchSettings();
 
-  // Unlike the sync (which degrades a failed read to safe defaults), an
-  // explicit `settings get` must fail loud — reporting made-up defaults as the
-  // server's current settings would mislead the user about what's stored.
+  // Unlike the sync (which degrades a temporary read failure to its last good
+  // settings or safe defaults), an explicit `settings get` must fail loud —
+  // reporting made-up defaults as the server's current settings would mislead
+  // the user about what's stored.
   if (!result.ok) {
+    logRefusedRead(result.deniedBy);
     failWithMessage("Could not read settings from the server.", json);
     return;
   }

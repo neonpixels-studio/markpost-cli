@@ -1,5 +1,7 @@
 import {
+  ApiRequestError,
   authedRequest,
+  isPermanentApiFailure,
   logApiFailure,
   unwrapResourceAttributes,
 } from "#src/libs/api.js";
@@ -16,6 +18,7 @@ import {
   UserSettingsApiResponse,
   USER_SETTINGS_RESOURCE_TYPE,
 } from "#src/types/settings.types.js";
+import type { ScopeName } from "#src/types/vendor/markpost-scopes.generated.js";
 
 // A read either succeeded (`ok: true`) or failed. On success `settings` may
 // still be `null` — a valid `{ data: null }` body for an account with no
@@ -23,14 +26,37 @@ import {
 // Overloading a bare `null` for both would make a transient failure
 // indistinguishable from an untouched account; the caller must treat those
 // differently (a failure must not enable the irreversible auto-delete).
+// `deniedBy` is set when the server refused the read (401/403): unlike a
+// timeout or a 5xx, that will not clear until the token or account is fixed.
 export type SettingsReadResult =
-  { ok: true; settings: UserSettings | null } | { ok: false };
+  | { ok: true; settings: UserSettings | null }
+  | { ok: false; deniedBy?: ApiRequestError };
+
+const SYNC_SETTINGS_SCOPE: ScopeName = "settings:read";
+const HTTP_FORBIDDEN = 403;
+
+// The error `sync` stops with when the read was refused. It keeps the status,
+// so it is still classified as permanent. A 403 has causes other than a missing
+// scope (sign-ups disabled), so the server's own detail stays in the message.
+export const describeSettingsDenial = (
+  error: ApiRequestError,
+): ApiRequestError => {
+  const scopeHint =
+    error.statusCode === HTTP_FORBIDDEN
+      ? ` \`markpost sync\` needs an API token with the \`${SYNC_SETTINGS_SCOPE}\` scope.`
+      : "";
+
+  return new ApiRequestError(
+    `Could not read settings, so nothing was written.${scopeHint} ${error.message}`,
+    error.statusCode,
+  );
+};
 
 // Reads the settings API through the shared `authedRequest` seam (auth +
 // error parsing + request timeout) and reports the outcome as a discriminated
-// result. On any failure except a request timeout it logs and returns
-// `{ ok: false }` so the caller can fall back conservatively instead of
-// crashing the sync — the same resilient shape `fetchSources` uses. A timeout
+// result. A 401/403 returns `{ ok: false, deniedBy }`; any other failure except
+// a request timeout is logged and returns `{ ok: false }`, so the caller can
+// decide how to fall back instead of crashing — the same resilient shape `fetchSources` uses. A timeout
 // propagates (see `logApiFailure`) rather than being collapsed to
 // `{ ok: false }` here, so the caller can tell a stalled read apart from an
 // ordinary failure and decide how to handle it (the sync caller degrades it
@@ -46,6 +72,11 @@ export const fetchSettings = async (): Promise<SettingsReadResult> => {
       settings: unwrapResourceAttributes(body),
     };
   } catch (error) {
+    // Not logged: the caller reports a refusal, with the server's detail.
+    if (isPermanentApiFailure(error)) {
+      return { ok: false, deniedBy: error };
+    }
+
     logApiFailure("fetchSettings", error);
 
     return { ok: false };

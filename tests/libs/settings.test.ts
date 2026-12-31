@@ -35,6 +35,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 
 vi.mock("#src/libs/errors.js", async (importOriginal) => ({
@@ -160,6 +161,42 @@ describe("fetchSettings", () => {
       "Network down",
     );
   });
+
+  it.each([401, 403])(
+    "reports a %i as a refused read carrying the status",
+    async (status) => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        json: () => Promise.resolve({}),
+      });
+
+      expect(await fetchSettings()).toEqual({
+        ok: false,
+        deniedBy: expect.objectContaining({ statusCode: status }),
+      });
+      // The caller prints it; logging here too would show it twice.
+      expect(logErrorMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([429, 500, 503])(
+    "does not report a %i as a refused read",
+    async (status) => {
+      vi.useFakeTimers();
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status,
+        headers: new Headers(),
+        json: () => Promise.resolve({}),
+      });
+
+      const pendingRead = fetchSettings();
+      await vi.runAllTimersAsync();
+
+      expect(await pendingRead).toEqual({ ok: false });
+    },
+  );
 
   it("returns ok with null settings when the success body has no data (no saved row yet)", async () => {
     mockFetch({ data: null });
