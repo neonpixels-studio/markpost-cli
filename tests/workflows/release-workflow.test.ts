@@ -185,9 +185,12 @@ describe("release workflow", () => {
   });
 
   it("runs no dependency install scripts in the verify job", () => {
-    const installs = [...jobBodies().verify.matchAll(/\bnpm ci\b.*$/gm)].map(
-      (match) => match[0],
-    );
+    // Any command that can run a dependency's install script, not just `npm ci`.
+    const installs = [
+      ...jobBodies().verify.matchAll(
+        /\b(?:npm (?:ci|clean-install|i|in|it|add|install\S*|exec|x|rebuild)|npx|pnpm|yarn|bun|corepack)\b.*$/gm,
+      ),
+    ].map((match) => match[0]);
     expect(installs).toEqual(["npm ci --ignore-scripts"]);
   });
 
