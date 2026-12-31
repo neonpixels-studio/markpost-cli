@@ -39,6 +39,7 @@ const RETRY_AFTER_MS = 42_000;
 const SIGNALS = [
   ["SIGINT", 130],
   ["SIGTERM", 143],
+  ["SIGHUP", 129],
 ] as const;
 
 const recordFor = (title: string): Record => ({
@@ -176,6 +177,13 @@ describe("markpost push stopped by a signal", () => {
         return new ApiRequestError("Broken", 500);
       },
     ],
+    [
+      "answered 200 with errors",
+      async () => {
+        const { ApiRequestError } = await import("#src/libs/api.js");
+        return new ApiRequestError("Odd", 200);
+      },
+    ],
   ])(
     "does not call a request that %s after the signal not pushed",
     async (_outcome, buildFailure) => {
@@ -306,6 +314,19 @@ describe("markpost push stopped by a signal", () => {
     );
   });
 
+  it("keeps the first signal's exit code when the terminal then closes", async () => {
+    const { createRecord, runPushCommand } = await load();
+    signalDuring(createRecord, "b.md", ["SIGINT", "SIGHUP"]);
+
+    await runPushCommand(FILES);
+
+    expect(exit).not.toHaveBeenCalled();
+    expect(linesOf(console.error)).toContain(
+      'Stopped by SIGINT after "b.md". 1 file(s) not attempted.',
+    );
+    expect(process.exitCode).toBe(130);
+  });
+
   it("prints a complete JSON result with both lists", async () => {
     const { createRecord, runPushCommand } = await load();
     signalDuring(createRecord, "b.md", ["SIGINT"]);
@@ -335,5 +356,6 @@ describe("markpost push stopped by a signal", () => {
 
     expect(process.listenerCount("SIGINT")).toBe(0);
     expect(process.listenerCount("SIGTERM")).toBe(0);
+    expect(process.listenerCount("SIGHUP")).toBe(0);
   });
 });

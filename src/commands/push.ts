@@ -94,6 +94,8 @@ const OPTIONS_END = "--";
 // markpost answers 409 when another record already uses the file path sent.
 const CONFLICT_STATUS_CODE = 409;
 
+const CLIENT_ERROR_MIN_STATUS = 400;
+
 // `uuid` is set on a pushed file, `error` on a failed one. `mayHaveCreated`
 // marks a failed request the server may still have saved.
 // `systemicError` is set only when this file failed for a reason that will
@@ -205,8 +207,11 @@ const releaseFromLedger = (placement: VaultPlacement | null): void => {
 
 // A timeout, a 5xx or a lost response can follow a create the server saved; only
 // a 4xx proves there is no new record.
+// An error body on a 2xx response proves nothing either.
 const mayHaveCreatedRecord = (error: unknown): boolean =>
-  !(error instanceof ApiRequestError) || error.isServerError;
+  !(error instanceof ApiRequestError) ||
+  error.isServerError ||
+  error.statusCode < CLIENT_ERROR_MIN_STATUS;
 
 const isPathConflict = (
   error: unknown,
