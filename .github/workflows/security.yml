@@ -16,7 +16,7 @@ jobs:
       contents: read
 
   dependency-audit:
-    uses: neonpixels-studio/packages/.github/workflows/dependency-audit.yml@65ce74bd3278bed9355f7d4da731d997550e024f # 2026-12-18 packages main
+    uses: neonpixels-studio/packages/.github/workflows/dependency-audit.yml@13aa35356e08be4aa98d26eb30fa7f25fd1bcd89 # 2026-12-18 packages main
     permissions:
       contents: read
     with:
