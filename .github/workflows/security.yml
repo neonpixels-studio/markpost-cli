@@ -24,4 +24,4 @@ jobs:
       # Dev dependencies stay in scope: build and test tooling runs in CI and
       # on developer machines.
       include-dev: true
-      scripts-version: 1.1.0
+      scripts-version: 1.2.1
